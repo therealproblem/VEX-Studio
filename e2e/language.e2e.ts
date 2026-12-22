@@ -22,6 +22,7 @@ test('the whole app switches to Chinese and back without losing work', async ({ 
   await page.getByRole('button', { name: '中文' }).click()
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
   await expect(page.locator('#saved')).toHaveText('1 个零件。已保存在此浏览器中')
+  await expect(page.locator('#hint')).toContainText('已选择： 1x4 结构梁')
   await expect(page.getByRole('button', { name: '撤销', exact: true })).toBeEnabled()
   for (const group of await page.locator('#palette details').all()) await group.evaluate((e: HTMLDetailsElement) => (e.open = true))
   expect(await leftovers(page)).toEqual([])

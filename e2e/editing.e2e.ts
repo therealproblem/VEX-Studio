@@ -344,6 +344,22 @@ test('a damaged autosave is reported and kept', async ({ page }) => {
   expect(await page.evaluate(() => localStorage.getItem('vex-studio.project.damaged'))).toBe('{"broken')
 })
 
+test('the bottom bar names what is selected', async ({ page }) => {
+  const name = page.locator('#hint strong')
+  const height = () => page.locator('#view').evaluate((e) => e.clientHeight)
+  const before = await height()
+  await placeAt('1x4 Beam', 0.3, 0.5)
+  await placeAt('3x3 Plate', 0.6, 0.6)
+  await expect(name).toHaveText('3x3 Plate')
+  await expect(page.locator('#saved')).toContainText('Saved')
+  expect(await height()).toBe(before) // parts would shift under the pointer
+  await expect(page.locator('#hint')).toContainText('Selected: 3x3 Plate Drag to move')
+  await studio.press('ControlOrMeta+a')
+  await expect(name).toHaveText('2 parts')
+  await studio.press('Escape')
+  await expect(name).toHaveCount(0)
+})
+
 test('the floor reaches the horizon', async ({ page }, info) => {
   await studio.orbit(0, -50) // to just above the floor
   await page.waitForTimeout(300)

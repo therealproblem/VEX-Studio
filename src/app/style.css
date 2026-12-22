@@ -32,13 +32,30 @@ header {
 }
 footer {
   justify-content: space-between;
-  min-height: 2.25rem;
+  min-height: 2.75rem; /* fits the selected part's name */
   color: var(--quiet);
   border-top: 1px solid var(--line);
 }
 h1 {
   margin: 0;
   font-size: 1rem;
+}
+/* On one line, or the 3D view would change size with every selection. */
+#hint:has(strong) {
+  flex: 1;
+  min-width: min(100%, 40rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#hint strong {
+  display: inline-block;
+  margin-right: 0.35rem;
+  padding: 0.1rem 0.6rem;
+  color: #fff;
+  font-size: 1rem;
+  background: var(--accent);
+  border-radius: 0.3rem;
 }
 #message {
   color: var(--ink);

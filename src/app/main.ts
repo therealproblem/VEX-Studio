@@ -115,6 +115,12 @@ function render() {
       : selected.size
         ? cableHint
         : t('Pick a part on the left. Drag empty space to look around, scroll to zoom.')
+
+  if (nothing || carry || wiring) return
+  const [{ part }] = selectedParts()
+  const name = document.createElement('strong')
+  name.textContent = selected.size > 1 ? t('{0} parts', selected.size) : partName(library.get(part) ?? { id: part, name: part })
+  get('hint').prepend(t('Selected:'), ' ', name, ' ')
 }
 
 /** Offers the lengths for the picked cable. Returns what there is to say about it. */
