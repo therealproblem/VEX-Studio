@@ -28,7 +28,7 @@ export interface Carry {
   grip: number
   /** The lead's snap points that aren't already joined to another held part. */
   own: Connector[]
-  /** Free snap points on the rest of the model. */
+  /** Free snap points on the rest of the model that the lead fits. */
   targets: Connector[]
   pose: Pose
   snappedAt: Vec3 | null
@@ -49,6 +49,7 @@ export function startCarry(
   }
   const rest = model.filter((p) => !held.has(p.id))
   const freeInModel = free(rest)
+  const own = free(parts)(lead)
   return {
     kind,
     parts,
@@ -58,8 +59,8 @@ export function startCarry(
     spin: 0,
     flip: false,
     grip: 0,
-    own: free(parts)(lead),
-    targets: rest.flatMap((p) => freeInModel(p).map((c) => inWorld(c, p))),
+    own,
+    targets: rest.flatMap((p) => freeInModel(p).filter((c) => own.some((o) => canJoin(o, c))).map((c) => inWorld(c, p))),
     pose: lead,
     snappedAt: null,
   }
@@ -79,7 +80,6 @@ const INSIDE = { hole: 0.6, socket: 0.6, pin: 2.6, shaft: 2.6, rim: 25, tire: 25
 /** The free snap point the user is pointing at, if any. */
 function findTarget(carry: Carry, view: View, x: number, y: number): Connector | undefined {
   const near = carry.targets.flatMap((target) => {
-    if (!carry.own.some((c) => canJoin(c, target))) return []
     let spot = target.at
     if (target.kind === 'hole' || target.kind === 'socket') {
       // People point at the opening they can see, not at the middle of the hole.

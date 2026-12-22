@@ -110,7 +110,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   new ResizeObserver(resize).observe(canvas)
 
   /** Each shape is stored once and drawn in one go for all its copies. */
-  const batches = new Map<string, { layers: Layer[]; meshes: THREE.InstancedMesh[]; room: number; ids: number[] }>()
+  const batches = new Map<string, { layers: Layer[]; meshes: THREE.InstancedMesh[]; room: number; ids: number[]; fresh: number }>()
   const materialOf = (color: THREE.ColorRepresentation) =>
     isDrawn(style)
       ? drawnMaterial(color)
@@ -119,7 +119,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
         : new THREE.MeshStandardMaterial({ color, roughness: 0.6 })
 
   function grow(id: string, needed: number) {
-    const batch = batches.get(id) ?? { layers: buildLayers(library.get(id)!), meshes: [], room: 0, ids: [] }
+    const batch = batches.get(id) ?? { layers: buildLayers(library.get(id)!), meshes: [], room: 0, ids: [], fresh: 0 }
     batches.set(id, batch)
     if (batch.room >= needed) return batch
     for (const mesh of batch.meshes) {
@@ -200,9 +200,12 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
       (p) => p.part,
     )
     for (const id of new Set([...batches.keys(), ...byShape.keys()])) {
-      const placed = byShape.get(id) ?? []
+      // Selected ones go first, so they can also be drawn without the rest.
+      const [chosen, others] = [true, false].map((is) => (byShape.get(id) ?? []).filter((p) => selected.has(p.id) === is))
+      const placed = [...chosen, ...others]
       const batch = grow(id, placed.length)
       batch.ids = placed.map((p) => p.id)
+      batch.fresh = chosen.length
       placed.forEach((p, i) => {
         const matrix = matrixOf(p)
         for (const mesh of batch.meshes) mesh.setMatrixAt(i, matrix)
@@ -292,11 +295,31 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   function canSee(at: Vec3, slack: number, ignore: Set<number>): boolean {
     const [point, sight] = [new THREE.Vector3(...at), new THREE.Vector3(...lookFrom(at))]
     const away = isDrawn(style) ? FAR_BACK : point.distanceTo(camera.position)
-    raycaster.set(point.addScaledVector(sight, -away), sight)
-    raycaster.far = away - slack
-    const hits = raycaster.intersectObjects([...batches].flatMap(([id, b]) => (isCableShape(id) ? [] : b.meshes)), false)
-    raycaster.far = Infinity
-    return hits.every((hit) => ignore.has(batches.get(hit.object.userData.part)!.ids[hit.instanceId!]))
+    const reach = away - slack
+    const ray = new THREE.Ray(point.addScaledVector(sight, -away), sight)
+    // Not three's raycaster: that goes on to find every hit on every part, which takes far too long in a big robot.
+    const own = new THREE.Ray()
+    const matrix = new THREE.Matrix4()
+    const [a, b, c, spot] = [0, 1, 2, 3].map(() => new THREE.Vector3())
+    const isNear = (hit: THREE.Vector3 | null) => hit !== null && hit.distanceTo(own.origin) <= reach
+    for (const [id, { meshes, ids }] of batches) {
+      if (isCableShape(id)) continue
+      const { box, positions, indices } = library.get(id)!
+      const bounds = new THREE.Box3(new THREE.Vector3(...box[0]), new THREE.Vector3(...box[1]))
+      for (const [i, part] of ids.entries()) {
+        if (ignore.has(part)) continue
+        meshes[0].getMatrixAt(i, matrix)
+        own.copy(ray).applyMatrix4(matrix.invert())
+        if (!bounds.containsPoint(own.origin) && !isNear(own.intersectBox(bounds, spot))) continue
+        for (let t = 0; t < indices.length; t += 3) {
+          a.fromArray(positions, indices[t] * 3)
+          b.fromArray(positions, indices[t + 1] * 3)
+          c.fromArray(positions, indices[t + 2] * 3)
+          if (isNear(own.intersectTriangle(a, b, c, !isDrawn(style), spot))) return false
+        }
+      }
+    }
+    return true
   }
 
   function lookFrom(at: Vec3): Vec3 {
@@ -311,22 +334,27 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     return { forward, right: [-forward[2], 0, forward[0]] }
   }
 
-  /** Moves the camera back or forth until these parts fill the view, looking from `side`. */
-  function fit(parts: PlacedPart[], side = camera.position.clone().sub(controls.target)) {
-    resize()
-    const corners = parts.flatMap((p) => {
+  const cornersOf = (parts: PlacedPart[]) =>
+    parts.flatMap((p) => {
       const box = library.get(p.part)?.box
       const matrix = matrixOf(p)
       return box ? [0, 1, 2, 3, 4, 5, 6, 7].map((i) => new THREE.Vector3(box[i & 1][0], box[(i >> 1) & 1][1], box[i >> 2][2]).applyMatrix4(matrix)) : []
     })
+
+  const fit = (parts: PlacedPart[]) => fitCorners(cornersOf(parts), camera.position.clone().sub(controls.target))
+
+  /** Moves the camera back or forth until everything between these corners fills the view, looking from `side`. */
+  function fitCorners(corners: THREE.Vector3[], side: THREE.Vector3) {
+    resize()
     if (!corners.length) return
     const center = new THREE.Box3().setFromPoints(corners).getCenter(controls.target)
     camera.position.copy(center).add(side)
     camera.lookAt(center)
     const toCamera = camera.quaternion.clone().invert()
     const up = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 0.88 // the rest is margin
+    const point = new THREE.Vector3()
     const reach = corners.map((corner) => {
-      const { x, y, z } = corner.sub(center).applyQuaternion(toCamera)
+      const { x, y, z } = point.copy(corner).sub(center).applyQuaternion(toCamera)
       // Drawn styles have no perspective, so what is nearer isn't larger.
       return (isDrawn(style) ? 0 : z) + Math.max(Math.abs(y) / up, Math.abs(x) / (up * camera.aspect))
     })
@@ -346,8 +374,10 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     redraw()
   }
 
-  const probe = new THREE.WebGLRenderTarget(160, 120)
-  const pixels = new Uint8Array(probe.width * probe.height * 4)
+  /** Small pictures next to each other, one for each of `SIDES`. */
+  const SMALL = { width: 160, height: 120 }
+  const probe = new THREE.WebGLRenderTarget(SMALL.width * SIDES.length, SMALL.height)
+  probe.scissorTest = true
   const probeMaterial = drawnMaterial('#ffffff')
 
   /** Fits the parts on show into the view, from the usual side unless another shows much more of the new ones. */
@@ -358,20 +388,37 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     for (const o of others) o.visible = false
     scene.background = null
     scene.overrideMaterial = probeMaterial
-    renderer.setRenderTarget(probe)
-    for (const { from: side, weight } of hasNew ? SIDES : []) {
-      fit(parts, side)
-      renderer.render(scene, camera)
-      renderer.readRenderTargetPixels(probe, 0, 0, probe.width, probe.height, pixels)
-      let seen = 0
-      for (let i = 3; i < pixels.length; i += 4) if (pixels[i] > 127) seen++ // this material marks new parts in alpha
-      if (seen * weight > best.score) best = { side, score: seen * weight }
+    const corners = cornersOf(parts)
+    /** Scores these sides by how much of the new parts shows with or without the others in front. */
+    function scores(sides: typeof SIDES, hasOthers: boolean): number[] {
+      for (const { meshes, ids, fresh } of batches.values()) for (const mesh of meshes) mesh.count = hasOthers ? ids.length : fresh
+      sides.forEach(({ from }, i) => {
+        fitCorners(corners, from)
+        for (const area of [probe.viewport, probe.scissor]) area.set(i * SMALL.width, 0, SMALL.width, SMALL.height)
+        renderer.setRenderTarget(probe)
+        renderer.render(scene, camera)
+      })
+      // Read together, because each time the page has to wait for the graphics card.
+      const width = sides.length * SMALL.width
+      const pixels = new Uint8Array(width * SMALL.height * 4)
+      renderer.readRenderTargetPixels(probe, 0, 0, width, SMALL.height, pixels)
+      const seen = sides.map(() => 0)
+      for (let i = 0; i < width * SMALL.height; i++) if (pixels[i * 4 + 3] > 127) seen[Math.floor((i % width) / SMALL.width)]++ // this material marks new parts in alpha
+      return seen.map((count, i) => count * sides[i].weight)
     }
+    // The others can only hide more, so drawing them is a waste when a side can't win even without them.
+    const most = hasNew ? scores(SIDES, false) : []
+    most.forEach((score, i) => {
+      if (score <= best.score) return
+      const [seen] = scores([SIDES[i]], true)
+      if (seen > best.score) best = { side: SIDES[i].from, score: seen }
+    })
+    for (const { meshes, ids } of batches.values()) for (const mesh of meshes) mesh.count = ids.length
     renderer.setRenderTarget(null)
     scene.overrideMaterial = null
     scene.background = background
     for (const o of others) o.visible = true
-    fit(parts, best.side)
+    fitCorners(corners, best.side)
   }
 
   /** Draws a step for the manual, always in the light theme. The canvas must be off screen: it gets its own size back when it is next shown. */
