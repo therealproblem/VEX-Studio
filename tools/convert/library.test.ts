@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
+import { Color } from 'three'
 import { expect, test } from 'vitest'
 import type { Connector } from '../../src/core/connectors.ts'
 import type { Part, PartListing } from '../../src/core/part.ts'
@@ -45,6 +46,15 @@ test.skipIf(!existsSync(folder))('chain and tread links hinged together are one 
   // Each link's bar sits in the eyes of the next. The last one is bent around the hinge, and the loose one is a link away.
   const parts = [link(1, chain, 0), link(2, chain, 6.35), link(3, tread, 12.7), link(4, chain, -6.35, 0.7), link(5, chain, 25.4)]
   expect([...joinedTo([1], findJoints(parts, library))].sort()).toEqual([1, 2, 3, 4])
+})
+
+test.skipIf(!existsSync(folder))('sensors and the brain have the colours of the real ones, not the plain grey of their CAD', () => {
+  const shades = (id: string) => [...new Set(load(id).colors.map(({ color }) => `#${new Color(...color).getHexString()}`))].sort()
+  expect(shades('228-2540')).toEqual(['#25282a', '#54585a', '#898d8d', '#949c94', '#c7c9c7', '#ffffff'])
+  expect(shades('228-2677')).toEqual(['#54585a', '#898d8d'])
+  expect(shades('228-3010')).toEqual(['#54585a', '#898d8d', '#ffffff'])
+  for (const id of ['228-3011', '228-3012']) expect(shades(id)).toEqual(['#25282a', '#54585a', '#898d8d', '#c7c9c7'])
+  expect(shades('228-3014')).toEqual(['#54585a', '#898d8d', '#c7c9c7'])
 })
 
 test.skipIf(!existsSync(folder))('every converted part has usable snap points or is known to have none', () => {

@@ -18,6 +18,8 @@ export interface PartEntry {
   like?: string
   /** Colours the CAD has wrong, as { CAD colour: kit colour }. */
   recolor?: Record<string, string>
+  /** Colours for bodies by their CAD name, or only for their faces inside a box. The last match wins. */
+  paint?: { color: string; body?: string; within?: [Vec3, Vec3] }[]
 }
 
 type Body = Mesh & { colors: Vec3[] }
@@ -28,7 +30,7 @@ const PLAIN = '#cbcbcb'
 const UNPAINTED = '#cad1ee'
 
 /** Reads each solid body in a STEP file, in millimetres. */
-export function readStep(name: string, step: Uint8Array, recolor: Record<string, string> = {}): Body[] {
+export function readStep(name: string, step: Uint8Array, { recolor = {}, paint = [] }: Pick<PartEntry, 'recolor' | 'paint'> = {}): Body[] {
   const result = occt.ReadStepFile(step, {
     linearUnit: 'millimeter',
     linearDeflectionType: 'absolute_value',
@@ -36,26 +38,33 @@ export function readStep(name: string, step: Uint8Array, recolor: Record<string,
     angularDeflection: 0.5,
   })
   if (!result.success || !result.meshes.length) throw new Error(`${name}: not a readable STEP file`)
-  const paint = (cad?: Vec3): Vec3 => {
+  const colorOf = (cad?: Vec3): Vec3 => {
     const shown = cad && `#${new Color(...cad).getHexString()}`
     const color = !shown || shown === UNPAINTED ? (kitColor(name) ?? PLAIN) : recolor[shown]
     return color ? (new Color(color).toArray() as Vec3) : cad!
   }
   return result.meshes.map((body) => {
     if (!body.attributes.normal) throw new Error(`${name}: body "${body.name}" has no normals`)
+    const positions = body.attributes.position.array
+    const indices = body.index.array
+    const isInside = ({ first, last }: { first: number; last: number }, [low, high]: [Vec3, Vec3]) =>
+      indices.slice(first * 3, (last + 1) * 3).every((i) => low.every((v, axis) => positions[i * 3 + axis] >= v && positions[i * 3 + axis] <= high[axis]))
     return {
-      positions: body.attributes.position.array,
+      positions,
       normals: body.attributes.normal.array,
-      indices: body.index.array,
+      indices,
       faces: body.brep_faces,
-      colors: body.brep_faces.map((face) => paint(face.color ?? body.color)),
+      colors: body.brep_faces.map((face) => {
+        const painted = paint.findLast((p) => (!p.body || p.body === body.name) && (!p.within || isInside(face, p.within)))
+        return painted ? (new Color(painted.color).toArray() as Vec3) : colorOf(face.color ?? body.color)
+      }),
     }
   })
 }
 
 /** Turns one STEP file into a single light mesh with its snap points. */
-export function convertStep({ id, name, wheel, connectors: known, recolor }: PartEntry, step: Uint8Array): Part {
-  const bodies = readStep(name, step, recolor)
+export function convertStep({ id, name, wheel, connectors: known, recolor, paint }: PartEntry, step: Uint8Array): Part {
+  const bodies = readStep(name, step, { recolor, paint })
   const whole: Mesh = { positions: [], normals: [], indices: [], faces: [] }
   const colors: Part['colors'] = []
   for (const body of bodies) {

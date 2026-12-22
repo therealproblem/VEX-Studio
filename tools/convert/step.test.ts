@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { findHoles, findWalls } from '../../src/core/shape.ts'
+import type { Vec3 } from '../../src/core/vec.ts'
 import { convertStep, readStep } from './step.ts'
 
 const fixture = (path: string) => readFileSync(`node_modules/occt-import-js/test/testfiles/${path}`)
@@ -21,6 +22,14 @@ test('finds the bolt holes in a real assembly', () => {
     expect(plateHole).toHaveLength(1)
     expect(plateHole[0].depth).toBeCloseTo(20)
   }
+})
+
+test('paints a body, and then only its faces inside a box', () => {
+  const paint = [{ color: '#ff0000' }, { color: '#00ff00', within: [[-1, -1, 999], [1001, 1001, 1001]] as [Vec3, Vec3] }, { color: '#0000ff', body: 'Other' }]
+  const [{ faces, colors, positions, indices }] = readStep('Cube', fixture('cube-units/cube-mm.step'), { paint })
+  const isTop = faces.map(({ first, last }) => indices.slice(first * 3, (last + 1) * 3).every((i) => positions[i * 3 + 2] === 1000))
+  expect(isTop.filter(Boolean)).toHaveLength(1)
+  expect(colors).toEqual(isTop.map((top) => (top ? [0, 1, 0] : [1, 0, 0])))
 })
 
 test('rejects a file that is not STEP', () => {

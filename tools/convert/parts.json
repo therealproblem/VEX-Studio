@@ -1,13 +1,32 @@
 [
-  {"id": "228-2540", "name": "Robot Brain", "file": "VEX-IQ-All-Control-STEP/228-2540 VEX IQ Robot Brain/228-2540.STEP"},
+  {"id": "228-2540", "name": "Robot Brain", "file": "VEX-IQ-All-Control-STEP/228-2540 VEX IQ Robot Brain/228-2540.STEP", "paint": [
+    {"body": "228-2540-001-1", "color": "#c7c9c7"},
+    {"body": "228-2540-001-1", "within": [[-49, 18, -36.4], [49, 22, 36.4]], "color": "#54585a"},
+    {"within": [[-22.6, 18.4, -17.7], [22.6, 18.6, 12.5]], "color": "#949c94"},
+    {"within": [[-32.5, 20.15, -18], [32.5, 22, 13]], "color": "#25282a"},
+    {"within": [[-32.5, 21.55, -18], [32.5, 21.65, 13]], "color": "#ffffff"}
+  ]},
   {"id": "228-2604", "name": "Robot Battery", "file": "VEX-IQ-All-Control-STEP/228-2604 VEX IQ Robot Battery/228-2604.STEP"},
   {"id": "228-2621", "name": "900 MHz Radio", "file": "VEX-IQ-All-Control-STEP/228-2621 VEX IQ 900 MHz Radio/228-2621.STEP"},
   {"id": "228-2560", "name": "Smart Motor", "file": "VEX-IQ-All-Control-STEP/228 2560 VEX IQ Smart Motor/228-2560.STEP"},
-  {"id": "228-2677", "name": "Bumper Switch", "file": "VEX-IQ-All-Control-STEP/228-2677 VEX IQ Bumper Switch/228-2677.STEP"},
-  {"id": "228-3010", "name": "Touch LED", "file": "VEX-IQ-All-Control-STEP/228-3010 VEX IQ Touch Sensor/228-3010.STEP"},
-  {"id": "228-3011", "name": "Distance Sensor", "file": "VEX-IQ-All-Control-STEP/228-3011 VEX IQ Distance Sensor/228-3011.STEP"},
-  {"id": "228-3012", "name": "Color Sensor", "file": "VEX-IQ-All-Control-STEP/228-3012 VEX IQ Color Sensor/228-3012.STEP"},
-  {"id": "228-3014", "name": "Gyro Sensor", "file": "VEX-IQ-All-Control-STEP/228-3014 VEX IQ Gyro Sensor/228-3014.STEP"},
+  {"id": "228-2677", "name": "Bumper Switch", "file": "VEX-IQ-All-Control-STEP/228-2677 VEX IQ Bumper Switch/228-2677.STEP", "recolor": {"#c0c0c0": "#54585a"}, "paint": [
+    {"body": "228-2677-002", "color": "#898d8d"}
+  ]},
+  {"id": "228-3010", "name": "Touch LED", "file": "VEX-IQ-All-Control-STEP/228-3010 VEX IQ Touch Sensor/228-3010.STEP", "recolor": {"#bfbfbf": "#54585a"}, "paint": [
+    {"body": "Middle touch LED", "color": "#898d8d"},
+    {"body": "Top touch LED", "color": "#ffffff"}
+  ]},
+  {"id": "228-3011", "name": "Distance Sensor", "file": "VEX-IQ-All-Control-STEP/228-3011 VEX IQ Distance Sensor/228-3011.STEP", "recolor": {"#bfbfbf": "#54585a"}, "paint": [
+    {"body": "Middle Distance Sensor", "color": "#c7c9c7"},
+    {"body": "Black", "color": "#25282a"}
+  ]},
+  {"id": "228-3012", "name": "Color Sensor", "file": "VEX-IQ-All-Control-STEP/228-3012 VEX IQ Color Sensor/228-3012.STEP", "recolor": {"#bfbfbf": "#54585a"}, "paint": [
+    {"body": "Middle Color Sensor", "color": "#c7c9c7"},
+    {"body": "lens cover up", "color": "#25282a"}
+  ]},
+  {"id": "228-3014", "name": "Gyro Sensor", "file": "VEX-IQ-All-Control-STEP/228-3014 VEX IQ Gyro Sensor/228-3014.STEP", "recolor": {"#bfbfbf": "#54585a"}, "paint": [
+    {"body": "Middle", "color": "#c7c9c7"}
+  ]},
   {"id": "228-2530", "name": "Controller", "file": "VEX-IQ-All-Control-STEP/228-2530 VEX IQ Controller/228-2530.STEP"},
   {"id": "228-2780", "name": "Smart Cable", "file": "VEX-IQ-All-Control-STEP/228-2780 VEX IQ Cable Pack/228-2780 - Simulated Cable.STEP"},
 
