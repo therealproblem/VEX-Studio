@@ -76,7 +76,8 @@ function render() {
   }
 
   const held = carry ? carriedParts(carry) : []
-  const parts = putParts(history.present, held).parts
+  const turned = carry?.turned ?? []
+  const parts = putParts(history.present, [...held, ...turned]).parts
   const cables = [...(history.present.cables ?? [])]
   const outlined = new Set(carry ? held.map((p) => p.id) : selected)
   const spots = wiring ? openPorts(parts, cables, wiring.from) : []
@@ -88,7 +89,7 @@ function render() {
   }
   const start = wiring?.from && openPorts(parts, [], null).find((s) => samePort(s, wiring!.from!))
   view.showPorts(spots.map((s) => s.at))
-  view.show([...parts, ...layCables(cables, parts, history.present.parts, library)], outlined, carry?.snappedAt ?? over?.at ?? start?.at ?? null)
+  view.show([...parts, ...layCables(cables, parts, history.present.parts, library)], outlined, carry?.snappedAt ?? over?.at ?? start?.at ?? null, [], new Set(turned.map((p) => p.id)))
 
   const nothing = !selectedParts().length && !carry
   button('copy').disabled = !selectedParts().length || !!carry
@@ -293,7 +294,7 @@ function drop(keep: boolean) {
   const parts = carriedParts(done)
   // After a move, stay on the part that was picked: Delete and colours must not hit the whole piece.
   if (done.kind !== 'move') selected = new Set(parts.map((p) => p.id))
-  change(putParts(history.present, parts))
+  change(putParts(history.present, [...parts, ...done.turned]))
   if (done.kind !== 'new') return
   // Keep handing out the same part, turned the same way.
   const next = { ...done.lead, id: nextId(history.present) }

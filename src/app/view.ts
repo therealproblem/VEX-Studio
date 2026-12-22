@@ -5,7 +5,7 @@ import { isCableShape } from '../core/cables.ts'
 import type { Part } from '../core/part.ts'
 import type { Camera, PlacedPart } from '../core/project.ts'
 import type { Vec3 } from '../core/vec.ts'
-import { createDrawing, drawnMaterial, isDrawn, MARK, markOf, type Style } from './drawing.ts'
+import { createDrawing, drawnMaterial, FADED_MARK, isDrawn, MARK, markOf, type Style } from './drawing.ts'
 import { createFloor } from './floor.ts'
 
 /** The camera comes no closer than this when it fits parts into the view. Millimetres. */
@@ -20,6 +20,9 @@ const SIDES = [
 ].flatMap(({ height, turns, weight }) =>
   turns.map((turn) => ({ from: new THREE.Vector3(140, height, 260).applyAxisAngle(new THREE.Vector3(0, 1, 0), (turn * Math.PI) / 4), weight })),
 )
+
+/** Ends the name of a batch of faded copies. They are drawn apart from the solid ones, because only they are see-through. */
+const FADED = ' faded'
 
 /** One stretch of a part's surface. Only the largest takes the colour the user picks. */
 interface Layer {
@@ -69,6 +72,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   const scene = new THREE.Scene()
   const { sky, sun } = addLights(scene)
   const floor = createFloor()
+  floor.renderOrder = -1 // so it shows through faded parts
   scene.add(floor)
 
   const camera = new THREE.PerspectiveCamera(40, 1, 1, 100_000)
@@ -111,15 +115,16 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
 
   /** Each shape is stored once and drawn in one go for all its copies. */
   const batches = new Map<string, { layers: Layer[]; meshes: THREE.InstancedMesh[]; room: number; ids: number[]; fresh: number }>()
-  const materialOf = (color: THREE.ColorRepresentation) =>
-    isDrawn(style)
-      ? drawnMaterial(color)
-      : style === 'realistic'
-        ? new THREE.MeshPhysicalMaterial({ color, roughness: 0.42, clearcoat: 0.35, clearcoatRoughness: 0.25 })
-        : new THREE.MeshStandardMaterial({ color, roughness: 0.6 })
+  function materialOf(color: THREE.ColorRepresentation, batch: string) {
+    if (isDrawn(style)) return drawnMaterial(color)
+    const look = { color, ...(batch.endsWith(FADED) && { transparent: true, opacity: 0.35 }) }
+    return style === 'realistic'
+      ? new THREE.MeshPhysicalMaterial({ ...look, roughness: 0.42, clearcoat: 0.35, clearcoatRoughness: 0.25 })
+      : new THREE.MeshStandardMaterial({ ...look, roughness: 0.6 })
+  }
 
   function grow(id: string, needed: number) {
-    const batch = batches.get(id) ?? { layers: buildLayers(library.get(id)!), meshes: [], room: 0, ids: [], fresh: 0 }
+    const batch = batches.get(id) ?? { layers: buildLayers(library.get(id.replace(FADED, ''))!), meshes: [], room: 0, ids: [], fresh: 0 }
     batches.set(id, batch)
     if (batch.room >= needed) return batch
     for (const mesh of batch.meshes) {
@@ -131,7 +136,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     const marks = new THREE.InstancedBufferAttribute(new Float32Array(batch.room * 2), 2)
     batch.meshes = batch.layers.map(({ geometry, color }, i) => {
       geometry.setAttribute(MARK, marks)
-      const mesh = new THREE.InstancedMesh(geometry, materialOf(i ? color : '#ffffff'), batch.room)
+      const mesh = new THREE.InstancedMesh(geometry, materialOf(i ? color : '#ffffff', id), batch.room)
       mesh.userData.part = id
       scene.add(mesh)
       return mesh
@@ -190,14 +195,14 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
 
   /**
    * Shows these parts, outlines the selected ones, and marks where a carried part has snapped.
-   * `lines` show where parts go. Only the drawn styles have them.
+   * `lines` show where parts go. Only the drawn styles have them. The parts in `faded` can be seen through.
    */
-  function show(parts: PlacedPart[], selected: Set<number>, snappedAt: Vec3 | null, lines: [Vec3, Vec3][] = []) {
+  function show(parts: PlacedPart[], selected: Set<number>, snappedAt: Vec3 | null, lines: [Vec3, Vec3][] = [], faded = new Set<number>()) {
     hasNew = parts.some((p) => selected.has(p.id))
     showGuides(isDrawn(style) ? lines : [])
     const byShape = Map.groupBy(
       parts.filter((p) => library.has(p.part)),
-      (p) => p.part,
+      (p) => p.part + (faded.has(p.id) ? FADED : ''),
     )
     for (const id of new Set([...batches.keys(), ...byShape.keys()])) {
       // Selected ones go first, so they can also be drawn without the rest.
@@ -209,7 +214,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
       placed.forEach((p, i) => {
         const matrix = matrixOf(p)
         for (const mesh of batch.meshes) mesh.setMatrixAt(i, matrix)
-        batch.layers[0].geometry.getAttribute(MARK).setXY(i, markOf(p.id), Number(selected.has(p.id)))
+        batch.layers[0].geometry.getAttribute(MARK).setXY(i, markOf(p.id), faded.has(p.id) ? FADED_MARK : Number(selected.has(p.id)))
         batch.meshes[0].setColorAt(i, p.color ? new THREE.Color(p.color) : batch.layers[0].color)
       })
       batch.layers[0].geometry.getAttribute(MARK).needsUpdate = true
@@ -299,7 +304,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     return { x: ((point.x + 1) / 2) * canvas.clientWidth, y: ((1 - point.y) / 2) * canvas.clientHeight, depth, visible: isDrawn(style) || point.z < 1 }
   }
 
-  /** Whether nothing but cables and the parts in `ignore` hides a point. `slack` is how far inside its own part it may be, in mm. */
+  /** Whether nothing but cables, faded parts and the parts in `ignore` hides a point. `slack` is how far inside its own part it may be, in mm. */
   function canSee(at: Vec3, slack: number, ignore: Set<number>): boolean {
     const [point, sight] = [new THREE.Vector3(...at), new THREE.Vector3(...lookFrom(at))]
     const away = isDrawn(style) ? FAR_BACK : point.distanceTo(camera.position)
@@ -311,7 +316,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     const [a, b, c, spot] = [0, 1, 2, 3].map(() => new THREE.Vector3())
     const isNear = (hit: THREE.Vector3 | null) => hit !== null && hit.distanceTo(own.origin) <= reach
     for (const [id, { meshes, ids }] of batches) {
-      if (isCableShape(id)) continue
+      if (isCableShape(id) || id.endsWith(FADED)) continue
       const { box, positions, indices } = library.get(id)!
       const bounds = new THREE.Box3(new THREE.Vector3(...box[0]), new THREE.Vector3(...box[1]))
       for (const [i, part] of ids.entries()) {
@@ -491,10 +496,10 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     }
     marker.material.depthTest = false
     renderer.setPixelRatio(sharpness())
-    for (const { layers, meshes } of batches.values())
+    for (const [id, { layers, meshes }] of batches)
       meshes.forEach((mesh, i) => {
         ;(mesh.material as THREE.Material).dispose()
-        mesh.material = materialOf(i ? layers[i].color : '#ffffff')
+        mesh.material = materialOf(i ? layers[i].color : '#ffffff', id)
       })
     redraw()
   }

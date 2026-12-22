@@ -2,7 +2,7 @@ import type { Connector } from './connectors.ts'
 import type { Part } from './part.ts'
 import type { PlacedPart, Pose } from './project.ts'
 import { HALF_PITCH } from './shape.ts'
-import { add, compose, cross, distance, dot, inverse, mean, rotate, tidy, times, turn, turnBetween, type Vec3 } from './vec.ts'
+import { add, compose, cross, distance, dot, inverse, mean, NO_TURN, rotate, tidy, times, turn, turnBetween, type Vec3 } from './vec.ts'
 
 /** What each connector fits into. */
 const FITS: Partial<Record<Connector['kind'], Connector['kind'][]>> = {
@@ -19,13 +19,16 @@ export function canJoin(a: Connector, b: Connector): boolean {
   return male.size === female.size && (female.through || male.tip === true)
 }
 
+/** Whether two connectors that fit already point the right way to join. */
+export function inLine(a: Connector, b: Connector): boolean {
+  const along = dot(a.dir, b.dir)
+  return ((isMale(a) ? b : a).through ? Math.abs(along) : -along) > 0.999
+}
+
 /** The two ends that let a part join its own kind in a straight row, as chain links do. */
 export function rowEnds({ connectors }: Part): { male: Connector; female: Connector } | undefined {
   for (const male of connectors.filter(isMale))
-    for (const female of connectors) {
-      const along = dot(male.dir, female.dir)
-      if (canJoin(male, female) && (female.through ? Math.abs(along) : -along) > 0.999) return { male, female }
-    }
+    for (const female of connectors) if (canJoin(male, female) && inLine(male, female)) return { male, female }
 }
 
 export const inWorld = (c: Connector, pose: Pose): Connector => ({
@@ -81,6 +84,14 @@ export function follow(part: PlacedPart, from: Pose, to: Pose): PlacedPart {
     rotation: compose(change, part.rotation),
     position: tidy(add(to.position, rotate(change, add(part.position, from.position, -1)))),
   }
+}
+
+/** Turns a whole piece, no further than it has to, so that its connector `own` joins `target`. Both are in world space. */
+export function turnToMeet(piece: PlacedPart[], own: Connector, target: Connector, { flip, spin }: Omit<JoinOptions, 'view'>): PlacedPart[] {
+  const still: Pose = { position: [0, 0, 0], rotation: NO_TURN }
+  // Where both ways are as far, a pin goes in from above, so the rest of its piece doesn't end up in the floor.
+  const turned = join(own, still, target, { view: add(own.dir, [0, -0.1, 0]), flip, spin })
+  return piece.map((p) => follow(p, still, turned))
 }
 
 export interface Joint {

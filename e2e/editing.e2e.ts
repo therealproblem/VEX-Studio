@@ -281,6 +281,64 @@ test('Shift-drag on a middle part splits the piece on the side pulled away from'
   expect(await pull(-1)).toEqual([first, pinA, middle]) // away from the last beam
 })
 
+test('a part on the floor turns to meet a dragged one, but only if it has to', async ({ page }, info) => {
+  await studio.orbit(0, 160)
+  const beam = await placeAt('1x4 Beam', 0.65, 0.4)
+  const pin = await studio.attach('1x1 Connector Pin', beam, [19.05, 0, 0])
+  const dragged = await placeAt('1x4 Beam', 0.3, 0.7)
+  const rotations = async () => new Map((await studio.project()).parts.map((p) => [p.id, p.rotation]))
+  /** Takes the loose beam to the free end of the pin, without letting go. */
+  const hold = async () => {
+    const grip = await studio.between(dragged, [6.35, 0, 0], [19.05, 0, 0]) // solid, unlike the middle
+    await page.mouse.move(grip.x, grip.y)
+    await page.mouse.down()
+    await studio.hover(pin, await studio.freeEnd(pin))
+  }
+  const drag = async (shot?: string) => {
+    await hold()
+    await studio.press('r') // crosswise, so that both beams show
+    if (shot) await page.screenshot({ path: info.outputPath(shot) })
+    await page.mouse.up()
+    expect(await studio.jointsOf(dragged)).toEqual([`hole > ${pin}`])
+  }
+
+  // Both beams stand the same way, so nothing has to turn.
+  const start = await studio.project()
+  await drag()
+  expect((await studio.project()).parts.slice(0, 2)).toEqual(start.parts.slice(0, 2))
+  await studio.press('ControlOrMeta+z')
+
+  // Lying flat, the dragged beam stays as it is. The other one turns and takes its pin along, all in one step to undo.
+  await studio.press('t')
+  const flat = await studio.project()
+  for (const style of ['standard', 'realistic', 'instructions', 'blueprint']) {
+    await page.getByLabel('Style').selectOption(style)
+    await drag(`turned-${style}.png`)
+    const [before, after] = [new Map(flat.parts.map((p) => [p.id, p.rotation])), await rotations()]
+    expect(after.get(dragged)).toEqual(before.get(dragged))
+    expect(after.get(beam)).not.toEqual(before.get(beam))
+    expect(await studio.joints()).toHaveLength(2)
+    await studio.press('ControlOrMeta+z')
+    expect(await studio.project()).toEqual(flat)
+  }
+
+  // Letting go with Escape puts everything back.
+  await hold()
+  await studio.press('Escape')
+  await page.mouse.up()
+  expect(await studio.project()).toEqual(flat)
+
+  // A bigger piece stays put, and the dragged beam turns instead.
+  await studio.press('Escape')
+  const other = await studio.attach('1x1 Connector Pin', beam, [-19.05, 0, 0])
+  const second = await studio.attach('1x4 Beam', other, await studio.freeEnd(other), ['r']) // crosswise, clear of the first pin
+  const before = await rotations()
+  await drag()
+  const after = await rotations()
+  for (const id of [beam, pin, other, second]) expect(after.get(id)).toEqual(before.get(id))
+  expect(after.get(dragged)).not.toEqual(before.get(dragged))
+})
+
 test('a part can be placed and nudged with the keyboard alone', async ({ page }) => {
   await page.locator('#palette summary').first().focus()
   await studio.press('Enter') // open the beams

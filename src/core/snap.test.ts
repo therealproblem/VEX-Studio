@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import type { Connector } from './connectors.ts'
 import type { Part } from './part.ts'
 import type { PlacedPart, Pose } from './project.ts'
-import { canJoin, findJoints, follow, inWorld, join, joinedTo, pullOff, rowEnds, type Joint } from './snap.ts'
+import { canJoin, findJoints, follow, inLine, inWorld, join, joinedTo, pullOff, rowEnds, turnToMeet, type Joint } from './snap.ts'
 import { compose, dot, NO_TURN, turn, type Vec3 } from './vec.ts'
 
 const hole = (at: Vec3, extra: Partial<Connector> = {}): Connector => ({ kind: 'hole', at, dir: [0, 0, 1], side: [1, 0, 0], through: true, ...extra })
@@ -112,6 +112,30 @@ test('a group keeps its joints when its lead part moves', () => {
   const moved = [beam, pinPart].map((p) => follow(p, beam, to))
   expect(moved[0].position).toEqual(to.position)
   expect(findJoints(moved, library)).toHaveLength(1)
+})
+
+test('parts are in line if they can join without turning', () => {
+  const up = (c: Connector, dir: Vec3): Connector => ({ ...c, dir })
+  const [tip, open, closed] = [own('shaft', 2), own('beam', 0), own('motor', 1)]
+  expect([inLine(tip, open), inLine(open, up(tip, [0, 0, -1]))]).toEqual([true, true]) // either way through
+  expect(inLine(up(tip, [0, 1, 0]), open)).toBe(false)
+  expect([inLine(tip, closed), inLine(closed, up(tip, [0, 0, -1]))]).toEqual([false, true]) // only in from the open side
+})
+
+test('a piece turns as one to meet a part, no further than it has to', () => {
+  const beam = place(1, 'beam', { position: [30, 6, -20], rotation: NO_TURN })
+  const pinPart = place(2, 'pin', join(own('pin', 0), HOME, inWorld(own('beam', 0), beam), plain))
+  const free = inWorld(own('pin', 1), pinPart)
+  for (const up of [1, -1])
+    for (const flip of [false, true]) {
+      const held = place(3, 'beam', join(own('beam', 0), HOME, { ...free, dir: [0, up, 0] }, plain))
+      expect(findJoints([beam, pinPart, held], library)).toHaveLength(1)
+      const turned = turnToMeet([beam, pinPart], free, inWorld(own('beam', 0), held), { flip, spin: 0 })
+      expect(findJoints([...turned, held], library)).toHaveLength(2)
+      expect(2 * Math.acos(Math.abs(turned[0].rotation[3]))).toBeCloseTo(Math.PI / 2)
+      // Up and down are as far, so it stays above the floor unless it is flipped.
+      expect(turned[0].position[1] - held.position[1]).toBeCloseTo(flip ? -6.35 : 6.35)
+    }
 })
 
 test('a piece is everything joined, directly or through other parts', () => {
