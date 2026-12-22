@@ -23,6 +23,8 @@ interface Shadow {
   height: number
   low: Float32Array
   high: Float32Array
+  /** The lowest and highest point of all. */
+  range: [number, number]
 }
 
 /** The axes are given in the part's own coordinates. */
@@ -65,7 +67,8 @@ function castShadow(shape: Part, u: Vec3, v: Vec3, along: Vec3): Shadow {
       }
     }
   }
-  return { left, top, width, height, low, high }
+  const range: Shadow['range'] = [low.reduce((a, b) => Math.min(a, b), Infinity), high.reduce((a, b) => Math.max(a, b), -Infinity)]
+  return { left, top, width, height, low, high, range }
 }
 
 /** A direction and its opposite share an axis. */
@@ -108,6 +111,7 @@ export interface Blocking {
 }
 
 const SIDES: Vec3[] = [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]]
+const STAY: Vec3 = [0, 0, 0]
 /** Free space to leave once a part has come off what it was on. Millimetres. */
 export const CLEARANCE = 10
 /** Further than any robot is wide. Millimetres. */
@@ -151,19 +155,28 @@ export function findBlocking(parts: PlacedPart[], library: Map<string, Part>): B
     return scene
   }
 
-  /** Whether `a` would hit `b` by moving `travel` along `dir`, having first been moved by `shift`. */
-  function hits(a: number, b: number, dir: Vec3, travel = Infinity, shift: Vec3 = [0, 0, 0]): boolean {
+  function lookAlong(dir: Vec3) {
     const { axis, sign } = axisOf(dir)
-    const { u, v, seen } = sceneAlong(axis)
+    return { ...sceneAlong(axis), sign }
+  }
+
+  /** Whether `a` would hit `b` by moving `travel` along `dir`, having first been moved by `shift`. */
+  function hits(a: number, b: number, dir: Vec3, travel = Infinity, shift = STAY, { axis, sign, u, v, seen } = lookAlong(dir)): boolean {
     const [one, two] = [seen.get(a)!, seen.get(b)!]
     const [left, top] = [one.x + Math.round(dot(shift, u) / CELL), one.y + Math.round(dot(shift, v) / CELL)]
     const [fromX, toX] = [Math.max(left, two.x), Math.min(left + one.shadow.width, two.x + two.shadow.width)]
     const [fromY, toY] = [Math.max(top, two.y), Math.min(top + one.shadow.height, two.y + two.shadow.height)]
     if (fromX >= toX || fromY >= toY) return false
 
+    const apart = two.z - one.z - dot(shift, axis)
+    const joined = shift.every((n) => !n) ? between.get(pairKey(a, b)) : undefined
+    if (!joined) {
+      // Most parts are behind it or out of reach, which their heights alone can tell.
+      const [[lowOne, highOne], [lowTwo, highTwo]] = [one.shadow.range, two.shadow.range.map((h) => h + apart)]
+      if (sign > 0 ? lowOne >= highTwo - TOUCHING || highOne + travel <= lowTwo : highOne <= lowTwo + TOUCHING || lowOne - travel >= highTwo) return false
+    }
     const slides: { x: number; y: number; reach: number }[] = []
-    const isJoined = shift.every((n) => !n)
-    for (const { male, female } of (isJoined && between.get(pairKey(a, b))) || []) {
+    for (const { male, female } of joined ?? []) {
       const [peg, hole] = [male, female].map(([id, i]) => inWorld(shapeOf(id).connectors[i], byId.get(id)!))
       if (Math.abs(dot(peg.dir, axis)) < 0.999) continue
       if (peg.kind === 'rim') return false // a tire stretches over its hub, either way
@@ -173,7 +186,6 @@ export function findBlocking(parts: PlacedPart[], library: Map<string, Part>): B
       slides.push({ x: dot(peg.at, u) / CELL - 0.5, y: dot(peg.at, v) / CELL - 0.5, reach: reach * reach })
     }
 
-    const apart = two.z - one.z - dot(shift, axis)
     let cells = 0
     for (let y = fromY; y < toY; y++) {
       const rowOne = (y - top) * one.shadow.width - left
@@ -195,9 +207,12 @@ export function findBlocking(parts: PlacedPart[], library: Map<string, Part>): B
   const found = new Map<string, Set<number>>()
   function blockers(id: number, dir: Vec3) {
     const key = `${id} ${keyOf(dir)}`
-    const known = found.get(key) ?? new Set([...byId.keys()].filter((other) => other !== id && hits(id, other, dir)))
-    found.set(key, known)
-    return known
+    const known = found.get(key)
+    if (known) return known
+    const look = lookAlong(dir)
+    const all = new Set([...byId.keys()].filter((other) => other !== id && hits(id, other, dir, Infinity, STAY, look)))
+    found.set(key, all)
+    return all
   }
 
   /** The parts `id` is joined to, and the directions those joints let it slide. */
@@ -215,6 +230,19 @@ export function findBlocking(parts: PlacedPart[], library: Map<string, Part>): B
 
   const directions = (id: number) => slides.get(id) ?? SIDES
 
+  /** What was in the way the last time each question was asked. It usually still is, which saves looking at every part again. */
+  const lastHit = new Map<string, number>()
+  function isAnyHit(question: string, among: Iterable<number>, left: Set<number>, isHit: (b: number) => boolean): boolean {
+    const last = lastHit.get(question)
+    if (last !== undefined && left.has(last) && isHit(last)) return true
+    for (const b of among) {
+      if (!isHit(b)) continue
+      lastHit.set(question, b)
+      return true
+    }
+    return false
+  }
+
   function travelOf(group: Set<number>, dir: Vec3, left: Set<number>) {
     const span = (id: number) => spanAlong(byId.get(id)!, shapeOf(id), dir)
     const joined = [...group].flatMap((id) => [...neighbours.get(id)!]).filter((n) => left.has(n) && !group.has(n))
@@ -231,9 +259,13 @@ export function findBlocking(parts: PlacedPart[], library: Map<string, Part>): B
         ways.push({ dir, travel, room: Infinity })
         continue
       }
-      if (inTheWay.some((b) => hits(id, b, dir, travel))) continue
+      if (isAnyHit(`${id} ${dir}`, inTheWay, left, (b) => hits(id, b, dir, travel))) continue
       const moved = times(dir, travel)
-      const isWayOn = SIDES.some((side) => dot(side, dir) > -0.999 && ![...left].some((b) => b !== id && hits(id, b, side, Infinity, moved)))
+      const isWayOn = SIDES.some((side) => {
+        if (dot(side, dir) <= -0.999) return false
+        const look = lookAlong(side)
+        return !isAnyHit(`${id} ${dir} ${side}`, left, left, (b) => b !== id && hits(id, b, side, Infinity, moved, look))
+      })
       if (!isWayOn) continue
       let [room, tooFar] = [travel, FURTHEST]
       while (tooFar - room > 1) {

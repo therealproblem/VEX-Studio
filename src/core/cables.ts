@@ -298,6 +298,7 @@ export const cablesWithin = (cables: Cable[] = [], ids: Set<number>) => cables.f
 
 /** Cables to plug in during step `at`: the first one with both ends there. */
 export function cablesAddedIn(steps: Step[], at: number, cables: Cable[] = []): Cable[] {
+  if (!cables.length) return []
   const arriving = addedIn(steps, at)
   return cablesWithin(cables, builtBy(steps, at)).filter(({ ends }) => {
     const fresh = ends.filter((end) => arriving.has(end.part)).length

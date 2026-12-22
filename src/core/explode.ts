@@ -23,6 +23,8 @@ const touches = (a: Box, b: Box, gap: number) => a.every(([low, high], k) => low
 export function planSplit({ steps, partsOff, piecesOff }: Plan, parts: PlacedPart[], library: Map<string, Part>): Moves {
   const byId = new Map(parts.map((p) => [p.id, p]))
   const joints = findJoints(parts, library)
+  const jointsOf = new Map(parts.map((p) => [p.id, [] as number[]]))
+  joints.forEach(({ male, female }, i) => [male, female].forEach(([id]) => jointsOf.get(id)!.push(i)))
 
   function layOut(spread: number): { moves: Moves; fits: boolean } {
     const moves: Moves = new Map()
@@ -30,29 +32,42 @@ export function planSplit({ steps, partsOff, piecesOff }: Plan, parts: PlacedPar
       const moved = dot(total(moves.get(id)!), dir)
       return spanAlong(byId.get(id)!, library.get(byId.get(id)!.part)!, dir).map((v) => v + moved) as [number, number]
     }
-    const boxOf = (id: number): Box => AXES.map((axis) => span(id, axis))
+    /** Where each part has got to so far. */
+    const boxes = new Map<number, Box>()
+    const boxOf = (id: number) => {
+      const box = boxes.get(id) ?? AXES.map((axis) => span(id, axis))
+      boxes.set(id, box)
+      return box
+    }
 
     function moveOut(group: number[], off: Move, step: number, placed: Set<number>) {
       const { dir } = off
-      const holders = joints.flatMap(({ male: [a], female: [b] }) =>
+      const near = [...new Set(group.flatMap((id) => jointsOf.get(id)!))].sort((a, b) => a - b).map((i) => joints[i])
+      const holders = near.flatMap(({ male: [a], female: [b] }) =>
         group.includes(a) && placed.has(b) ? [b] : group.includes(b) && placed.has(a) ? [a] : [],
       )
       // It goes wherever the part it hangs on goes.
       if (holders.length) for (const id of group) moves.get(id)!.push(...moves.get(holders[0])!)
+      for (const id of group) boxes.delete(id)
       // Then out along its own way: clear of what holds it, and past anything already standing there.
       const back = Math.min(...group.map((id) => span(id, dir)[0]))
-      const holdsMore = group.some((id) => joints.some((j) => [j.male[0], j.female[0]].includes(id) && ![j.male[0], j.female[0]].every((n) => group.includes(n) || placed.has(n))))
+      const holdsMore = near.some((j) => ![j.male[0], j.female[0]].every((n) => group.includes(n) || placed.has(n)))
       let distance = Math.max(off.travel, ...holders.map((h) => span(h, dir)[1] - back + CLEARANCE)) + (holdsMore && off.room === Infinity ? spread : 0)
       const others = [...placed].map(boxOf)
       const own = group.map(boxOf)
+      const movedOut = () => own.map((box) => box.map(([low, high], k) => [low + dir[k] * distance, high + dir[k] * distance]) as Box)
+      let moved = movedOut()
       for (let i = 0; distance < off.room && i < others.length; i++) {
-        const moved = own.map((box) => box.map(([low, high], k) => [low + dir[k] * distance, high + dir[k] * distance]) as Box)
         if (!moved.some((box) => touches(box, others[i], GAP))) continue
         const far = AXES.reduce((sum, _, k) => sum + Math.max(dir[k] * others[i][k][0], dir[k] * others[i][k][1]), 0)
         distance = Math.max(distance + 1, far - back + CLEARANCE)
+        moved = movedOut()
         i = -1 // it may now touch one that was clear before
       }
-      for (const id of group) moves.get(id)!.push({ step, by: times(dir, Math.min(distance, off.room)) })
+      for (const id of group) {
+        moves.get(id)!.push({ step, by: times(dir, Math.min(distance, off.room)) })
+        boxes.delete(id)
+      }
     }
 
     const built = new Map<number, Set<number>>()
@@ -72,8 +87,8 @@ export function planSplit({ steps, partsOff, piecesOff }: Plan, parts: PlacedPar
         placed.add(id)
       }
     })
-    const boxes = [...moves.keys()].map(boxOf)
-    return { moves, fits: !boxes.some((a, i) => boxes.some((b, k) => k > i && touches(a, b, 0))) }
+    const all = [...moves.keys()].map(boxOf)
+    return { moves, fits: !all.some((a, i) => all.some((b, k) => k > i && touches(a, b, 0))) }
   }
 
   let moves: Moves = new Map()
@@ -91,10 +106,20 @@ export function planSplit({ steps, partsOff, piecesOff }: Plan, parts: PlacedPar
  * Parts leave one step at a time, last step first, so they never pass through anything that is still in place.
  */
 export function movedBy(moves: Moves, ids: Iterable<number>, last: number, amount: number): Map<number, Vec3> {
+  if (!amount) return new Map([...ids].map((id) => [id, [0, 0, 0]]))
   const lists = [...ids].map((id) => [id, moves.get(id)!.filter((m) => m.step <= last)] as const)
   const moving = [...new Set(lists.flatMap(([, list]) => list.map((m) => m.step)))].sort((a, b) => b - a)
   const progress = new Map(moving.map((step, turn) => [step, Math.min(1, Math.max(0, amount * moving.length - turn))]))
-  return new Map(lists.map(([id, list]) => [id, list.reduce<Vec3>((sum, m) => add(sum, m.by, progress.get(m.step)!), [0, 0, 0])]))
+  return new Map(
+    lists.map(([id, list]) => {
+      const sum: Vec3 = [0, 0, 0]
+      for (const { step, by } of list) {
+        const part = progress.get(step)!
+        if (part) for (let k = 0; k < 3; k++) sum[k] += by[k] * part
+      }
+      return [id, sum]
+    }),
+  )
 }
 
 /** Lines between joints that have been pulled apart, from one half to the other. `parts` are where they are when built. */
