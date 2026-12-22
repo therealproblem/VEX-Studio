@@ -48,16 +48,16 @@ function render() {
   button('undo').disabled = !history.past.length
   button('redo').disabled = !history.future.length
   button('copy').disabled = !selected.size || !!carry
-  for (const id of ['rotate', 'tip', 'delete']) button(id).disabled = nothing
+  for (const id of ['rotate', 'tip', 'roll', 'delete']) button(id).disabled = nothing
   for (const b of get('colors').querySelectorAll('button')) b.disabled = nothing
   const taken = wanted ?? (carry?.kind === 'new' ? carry.lead.part : null)
   palette.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false')
   if (taken) palette.querySelector(`[data-part="${taken}"]`)!.setAttribute('aria-pressed', 'true')
 
   get('hint').textContent = carry
-    ? 'Click to place. R rotate, T tip over, Tab next hole, Esc stop.'
+    ? 'Click to place. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.'
     : selected.size
-      ? 'Drag to move. Shift-drag splits it: what you pull away from stays. Arrow keys nudge, E and Q raise and lower, R rotate, T tip over.'
+      ? 'Drag to move. Shift-drag splits it: what you pull away from stays. Arrow keys nudge, E and Q raise and lower, R rotate, T tip over, Y roll sideways.'
       : 'Pick a part on the left. Drag empty space to look around, scroll to zoom.'
 }
 
@@ -239,9 +239,9 @@ function turnSelection(axis: Vec3, radians: number) {
 
 const angle = (fine: boolean) => (fine ? Math.PI / 12 : Math.PI / 2)
 
-function rotateParts(fine: boolean) {
-  if (!carry) return turnSelection([0, 1, 0], angle(fine))
-  turnCarry(carry, turn([0, 1, 0], angle(fine)), angle(fine))
+function rotateParts(axis: Vec3, fine: boolean) {
+  if (!carry) return turnSelection(axis, angle(fine))
+  turnCarry(carry, turn(axis, angle(fine)), angle(fine))
   aim()
 }
 
@@ -399,8 +399,9 @@ window.addEventListener('keydown', (e) => {
     Escape: () => (carry || wanted ? drop(false) : ((selected = new Set()), render())),
     Delete: remove,
     Backspace: remove,
-    r: () => rotateParts(e.shiftKey),
+    r: () => rotateParts(up, e.shiftKey),
     t: () => tipParts(e.shiftKey),
+    y: () => rotateParts(forward, e.shiftKey),
     f: showAll,
     e: () => nudge(up, e.shiftKey),
     q: () => nudge(times(up, -1), e.shiftKey),
@@ -443,8 +444,9 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
   undo: () => travel(undo),
   redo: () => travel(redo),
   copy: () => carryCopies(selectedParts()),
-  rotate: (e) => rotateParts(e.shiftKey),
+  rotate: (e) => rotateParts([0, 1, 0], e.shiftKey),
   tip: (e) => tipParts(e.shiftKey),
+  roll: (e) => rotateParts(view.screenAxes().forward, e.shiftKey),
   delete: remove,
   fit: showAll,
   build: () => steps.isOpen() && openSteps(false),

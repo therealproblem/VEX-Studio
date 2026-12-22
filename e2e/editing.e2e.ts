@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
+import { compose, inverse } from '../src/core/vec.ts'
 import { Studio } from './studio.ts'
 
 let studio: Studio
@@ -98,6 +99,30 @@ test('copy, colour, rotate and delete can all be undone and redone', async () =>
   expect(await studio.project()).toEqual(placed)
   for (let i = 0; i < 3; i++) await button('Redo').click()
   expect(await studio.project()).toEqual(edited)
+})
+
+test('R, T and Y each turn a part around a different axis', async () => {
+  await placeAt('1x4 Beam', 0.5, 0.5)
+  const turned: number[] = []
+  for (const key of ['r', 't', 'y']) {
+    const before = (await studio.project()).parts[0].rotation
+    await studio.press(key)
+    const change = compose((await studio.project()).parts[0].rotation, inverse(before))
+    turned.push(change.slice(0, 3).findIndex((v) => Math.abs(v) > 0.7))
+  }
+  expect(turned.toSorted()).toEqual([0, 1, 2])
+
+  // The same key also turns a part that is still being held.
+  await placeAt('1x4 Beam', 0.3, 0.5)
+  const flat = (await studio.project()).parts[1].rotation
+  await studio.take('1x4 Beam')
+  const box = (await studio.page.locator('#view').boundingBox())!
+  await studio.page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.5)
+  await studio.press('y')
+  await studio.click()
+  const held = compose((await studio.project()).parts[2].rotation, inverse(flat))
+  expect(Math.abs(held[1])).toBeLessThan(0.01)
+  expect(Math.abs(held[3])).toBeCloseTo(Math.SQRT1_2)
 })
 
 test('dragging moves a part, and Escape puts it back', async ({ page }) => {
