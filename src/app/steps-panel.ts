@@ -53,7 +53,7 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
   /** The same with the cables between them. Split apart, cables would only be in the way. */
   function withCables(ids: Set<number>): PlacedPart[] {
     const placed = standing(ids)
-    return slider.valueAsNumber ? placed : [...placed, ...layCables(project?.cables, placed, library)]
+    return slider.valueAsNumber ? placed : [...placed, ...layCables(project?.cables, placed, project!.parts, library)]
   }
   const idsNow = () => (chosen === null ? new Set(parts.keys()) : builtBy(steps, chosen))
 

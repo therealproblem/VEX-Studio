@@ -1,7 +1,8 @@
 import type { Part } from './part.ts'
 import type { Cable, PlacedPart, PortRef, Pose, Step } from './project.ts'
+import { createRouter, TIGHTEST, tightest, type Router } from './route.ts'
 import { addedIn, builtBy } from './steps.ts'
-import { add, cross, dot, flatten, length, NO_TURN, rotate, times, turn, unit, type Vec3 } from './vec.ts'
+import { add, cross, dot, distance, flatten, length, NO_TURN, rotate, times, turn, unit, type Vec3 } from './vec.ts'
 
 /** VEX's model of a cable. Its plugs are used as they are, but its cord is stiff, so that is drawn anew for each cable. */
 export const CABLE = '228-2780'
@@ -101,21 +102,35 @@ function addPlug(shape: Shape, cable: Part, { at, out, up }: Port) {
   }
 }
 
-/** A smooth way from one port to the other, leaving both straight. It takes no notice of parts in between. */
-function pathOf(ends: [Port, Port]): Vec3[] {
-  const along = ({ at, out, up }: Port, distance: number) => add(add(at, up, CORD.up), out, distance)
+/** The point this far out from the back of a port, in the middle of the cord. */
+const along = ({ at, out, up }: Port, distance: number) => add(add(at, up, CORD.up), out, distance)
+
+/** A smooth way from where the cord leaves one plug to the other, if nothing is in between. */
+function curveOf(ends: [Port, Port]): Vec3[] {
   const [a, b] = ends.map((end) => along(end, CORD.exit))
   const reach = 15 + 0.35 * length(add(a, b, -1))
   const [bendA, bendB] = [add(a, ends[0].out, reach), add(b, ends[1].out, reach)]
-  const curve = Array.from({ length: BENDS + 1 }, (_, i) => {
+  return Array.from({ length: BENDS + 1 }, (_, i) => {
     const [t, s] = [i / BENDS, 1 - i / BENDS]
     return add(add(add(times(a, s ** 3), bendA, 3 * s * s * t), bendB, 3 * s * t * t), b, t ** 3)
   })
-  return [along(ends[0], CORD.start), ...curve, along(ends[1], CORD.start)]
 }
 
-function addCord(shape: Shape, ends: [Port, Port], color: Vec3) {
-  const path = pathOf(ends)
+/** This close to a plug, the cord always touches the part that the port is in. */
+const AT_PLUG = 9
+
+/** A smooth way that goes around whatever is in between. */
+function routeOf(ends: [Port, Port], router: Router): Vec3[] {
+  const [a, b] = ends.map((end) => along(end, CORD.exit))
+  const curve = curveOf(ends)
+  const isClear = router.isClear(curve.filter((p) => distance(p, a) > AT_PLUG && distance(p, b) > AT_PLUG))
+  const route = isClear && tightest(curve) > TIGHTEST ? curve : router.find(a, ends[0].out, b, ends[1].out)
+  router.lay(route)
+  return route
+}
+
+function addCord(shape: Shape, ends: [Port, Port], route: Vec3[], color: Vec3) {
+  const path = [along(ends[0], CORD.start), ...route, along(ends[1], CORD.start)]
   const last = path.length - 1
   const ways: Vec3[] = []
   const sides: Vec3[] = []
@@ -153,26 +168,60 @@ function addCord(shape: Shape, ends: [Port, Port], color: Vec3) {
 const PREFIX = 'cable '
 export const isCableShape = (part: string) => part.startsWith(PREFIX)
 
-/** Cables ready to draw between these parts. Their shapes go in the library. Cables with an end missing are left out. */
-export function layCables(cables: Cable[] = [], parts: PlacedPart[], library: Map<string, Part>): PlacedPart[] {
+/** Where both ends of a cable go, or null if one is missing. */
+function portsFor({ ends }: Cable, parts: Map<number, PlacedPart>, library: Map<string, Part>): [Port, Port] | null {
+  const ports = ends.flatMap((end) => {
+    const placed = parts.get(end.part)
+    return placed && library.has(placed.part) ? [inWorld(portsOf(placed.part)[end.port], placed)] : []
+  })
+  return ports.length === 2 ? (ports as [Port, Port]) : null
+}
+
+/** The routes last worked out for a model. Cables are laid in order, so one that changes only affects those after it. */
+const laid = new WeakMap<PlacedPart[], { router: Router; routes: { key: string; route: Vec3[] }[] }>()
+
+/** The route of each cable that has both ends in the finished model, by where its ends are. */
+function routesIn(model: PlacedPart[], cables: Cable[], library: Map<string, Part>): Map<string, Vec3[]> {
+  const byId = new Map(model.map((p) => [p.id, p]))
+  const wanted = cables.flatMap((c) => {
+    const ports = portsFor(c, byId, library)
+    return ports ? [{ key: JSON.stringify(ports), ports }] : []
+  })
+  const known = laid.get(model) ?? { router: createRouter(model, library), routes: [] }
+  laid.set(model, known)
+  const changed = known.routes.findIndex(({ key }, i) => key !== wanted[i]?.key)
+  if (changed >= 0) {
+    known.routes.length = changed
+    known.router.clear()
+    for (const { route } of known.routes) known.router.lay(route)
+  }
+  for (const { key, ports } of wanted.slice(known.routes.length)) known.routes.push({ key, route: routeOf(ports, known.router) })
+  return new Map(known.routes.map(({ key, route }) => [key, route]))
+}
+
+/**
+ * Cables ready to draw between these parts. Their shapes go in the library. Cables with an end missing are left out.
+ * They go around the parts of the finished model, so that a cable looks the same in every step. A cable with an end
+ * that isn't where it is in the model, because it is being carried, hangs loose until it is put down.
+ */
+export function layCables(cables: Cable[] = [], parts: PlacedPart[], model: PlacedPart[], library: Map<string, Part>): PlacedPart[] {
   const cable = library.get(CABLE)
   if (!cable || !cables.length) return []
   const byId = new Map(parts.map((p) => [p.id, p]))
-  return cables.flatMap(({ id, ends }) => {
-    const ports = ends.flatMap((end) => {
-      const placed = byId.get(end.part)
-      return placed && library.has(placed.part) ? [inWorld(portsOf(placed.part)[end.port], placed)] : []
-    })
-    if (ports.length < 2) return []
-    const key = `${PREFIX}${id} ${JSON.stringify(ports)}`
-    if (!library.has(key)) library.set(key, shapeOf(key, cable, ports as [Port, Port]))
-    return [{ id, part: key, position: [0, 0, 0], rotation: NO_TURN }]
+  const routes = routesIn(model, cables, library)
+  return cables.flatMap((c) => {
+    const ports = portsFor(c, byId, library)
+    if (!ports) return []
+    const route = routes.get(JSON.stringify(ports)) ?? curveOf(ports)
+    const key = `${PREFIX}${c.id} ${JSON.stringify([ports, route.map((p) => p.map(Math.round))])}`
+    if (!library.has(key)) library.set(key, shapeOf(key, cable, ports, route))
+    return [{ id: c.id, part: key, position: [0, 0, 0], rotation: NO_TURN }]
   })
 }
 
-function shapeOf(id: string, cable: Part, ends: [Port, Port]): Part {
+function shapeOf(id: string, cable: Part, ends: [Port, Port], route: Vec3[]): Part {
   const shape: Shape = { positions: [], normals: [], indices: [], colors: [] }
-  addCord(shape, ends, cable.colors[0].color)
+  addCord(shape, ends, route, cable.colors[0].color)
   for (const end of ends) addPlug(shape, cable, end)
   const low: Vec3 = [Infinity, Infinity, Infinity]
   const high: Vec3 = [-Infinity, -Infinity, -Infinity]

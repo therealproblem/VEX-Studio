@@ -82,7 +82,7 @@ function render() {
   }
   const start = wiring?.from && openPorts(parts, [], null).find((s) => samePort(s, wiring!.from!))
   view.showPorts(spots.map((s) => s.at))
-  view.show([...parts, ...layCables(cables, parts, library)], outlined, carry?.snappedAt ?? over?.at ?? start?.at ?? null)
+  view.show([...parts, ...layCables(cables, parts, history.present.parts, library)], outlined, carry?.snappedAt ?? over?.at ?? start?.at ?? null)
 
   const nothing = !selectedParts().length && !carry
   button('copy').disabled = !selectedParts().length || !!carry
@@ -408,7 +408,7 @@ function setMode(next: typeof mode) {
 const showAll = () => {
   const { parts, cables } = history.present
   if (mode === 'steps') steps.fit()
-  else view.fit([...parts, ...layCables(cables, parts, library)])
+  else view.fit([...parts, ...layCables(cables, parts, parts, library)])
 }
 
 // ---- Pointer

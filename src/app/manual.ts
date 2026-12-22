@@ -67,7 +67,7 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
       const cables = cablesWithin(next.cables, new Set(standing.map((p) => p.id)))
       const plugIn = cablesAddedIn(steps, i, next.cables)
       for (const c of cables) if (c.ends.some((end) => fresh.has(end.part))) fresh.add(c.id)
-      const url = URL.createObjectURL(await view.picture([...standing, ...layCables(cables, standing, library)], fresh, step.camera, PICTURE.width, PICTURE.height))
+      const url = URL.createObjectURL(await view.picture([...standing, ...layCables(next.cables, standing, next.parts, library)], fresh, step.camera, PICTURE.width, PICTURE.height))
       if (!isWanted()) return URL.revokeObjectURL(url)
       const picture = Object.assign(new Image(), { src: url, alt: t('The robot after step {0}, with the new parts outlined', i + 1) })
       const needed = [

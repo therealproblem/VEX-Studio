@@ -25,7 +25,7 @@ const library = () => new Map([BRAIN, MOTOR, CABLE].map((id) => [id, fake(id)]))
 
 test('a cable reaches from the back of one port to the back of the other, in one smooth piece', () => {
   const shapes = library()
-  const [laid] = layCables(project.cables, parts, shapes)
+  const [laid] = layCables(project.cables, parts, parts, shapes)
   expect(laid.id).toBe(4)
   const { positions, normals, indices, colors } = shapes.get(laid.part)!
   expect([...positions, ...normals].every(Number.isFinite)).toBe(true)
@@ -48,7 +48,7 @@ test('a cable reaches from the back of one port to the back of the other, in one
 
 test('a cable keeps its shape until something it is plugged into moves', () => {
   const shapes = library()
-  const keys = (list: PlacedPart[]) => layCables(project.cables, list, shapes).map((p) => p.part)
+  const keys = (list: PlacedPart[]) => layCables(project.cables, list, list, shapes).map((p) => p.part)
   const before = keys(parts)
   expect(before.every(isCableShape)).toBe(true)
   expect(keys(parts)).toEqual(before)
