@@ -59,6 +59,28 @@ test('the dark theme changes the app but not the manual', async ({ page }, info)
   expect(await background(page, 'body')).toBe(WHITE)
 })
 
+test('the 3D view stays light in the steps', async ({ page }, info) => {
+  const studio = new Studio(page)
+  await studio.open()
+  await page.locator('#file').setInputFiles({ name: 'robot.json', mimeType: 'application/json', buffer: await readFile('e2e/drivetrain.json') })
+  await expect(page.locator('#message')).toContainText('Opened')
+  const step = async () => {
+    await page.locator('#steps button').nth(5).click()
+    return page.locator('#view').screenshot()
+  }
+  await button(page, 'Steps').click()
+  const light = await step()
+
+  await button(page, 'Dark theme').click()
+  expect(await background(page, 'body')).not.toBe(WHITE)
+  expect((await step()).equals(light)).toBe(true)
+  await page.screenshot({ path: info.outputPath('steps.png') })
+
+  await button(page, 'Build').click()
+  await button(page, 'Steps').click()
+  expect((await step()).equals(light)).toBe(true)
+})
+
 test.describe('on a dark device', () => {
   test.use({ colorScheme: 'dark' })
   test('the app starts dark, and can be made light', async ({ page }) => {

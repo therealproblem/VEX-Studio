@@ -434,6 +434,7 @@ function setMode(next: typeof mode) {
   for (const [id, own] of [['build', 'build'], ['plan', 'steps'], ['book', 'manual']]) button(id).setAttribute('aria-pressed', String(own === mode))
   button('fit').disabled = mode === 'manual'
   view.showFloor(mode === 'build')
+  paintView()
   if (mode === 'steps') steps.open(history.present)
   if (mode === 'manual') manual.open(history.present)
   if (mode === 'build') view.setCamera(buildView!)
@@ -695,7 +696,12 @@ function chooseLanguage(next: Language) {
 function chooseTheme(isDark: boolean) {
   document.documentElement.style.colorScheme = isDark ? 'dark' : 'light'
   button('dark').setAttribute('aria-pressed', String(isDark))
-  view.setDark(isDark)
+  paintView()
+}
+
+/** The steps are shown as the manual prints them, so the 3D view stays light there. */
+function paintView() {
+  view.setDark(mode !== 'steps' && button('dark').getAttribute('aria-pressed') === 'true')
 }
 
 search.addEventListener('input', () => {
