@@ -317,3 +317,14 @@ test('a damaged autosave is reported and kept', async ({ page }) => {
   await expect(page.locator('#saved')).toContainText('Saved')
   expect(await page.evaluate(() => localStorage.getItem('vex-studio.project.damaged'))).toBe('{"broken')
 })
+
+test('the floor reaches the horizon', async ({ page }, info) => {
+  await studio.orbit(0, -50) // to just above the floor
+  await page.waitForTimeout(300)
+  await page.screenshot({ path: info.outputPath('horizon.png') })
+  const box = (await page.locator('#view').boundingBox())!
+  const patch = (down: number) => page.screenshot({ clip: { x: box.x + 20, y: Math.round(box.y + box.height * down), width: 40, height: 2 } })
+  const sky = await patch(0.1)
+  expect((await patch(0.2)).equals(sky)).toBe(true)
+  expect((await patch(0.42)).equals(sky)).toBe(false) // far beyond where the parts are
+})

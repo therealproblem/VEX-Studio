@@ -4,11 +4,10 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { isCableShape } from '../core/cables.ts'
 import type { Part } from '../core/part.ts'
 import type { Camera, PlacedPart } from '../core/project.ts'
-import { PITCH } from '../core/shape.ts'
 import type { Vec3 } from '../core/vec.ts'
 import { createDrawing, drawnMaterial, isDrawn, MARK, markOf, type Style } from './drawing.ts'
+import { createFloor } from './floor.ts'
 
-const FLOOR_SQUARES = 60
 /** The camera comes no closer than this when it fits parts into the view. Millimetres. */
 const CLOSEST = 100
 /** Where to look at a step from: the usual side, then the others from above, then from below. A lower weight needs to show more. */
@@ -67,8 +66,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   renderer.setClearColor(0, 0)
   const scene = new THREE.Scene()
   const { sky, sun } = addLights(scene)
-  const floor = new THREE.GridHelper(FLOOR_SQUARES * PITCH, FLOOR_SQUARES, '#b9c0cb', '#dde1e7')
-  floor.position.y = -0.1
+  const floor = createFloor()
   scene.add(floor)
 
   const camera = new THREE.PerspectiveCamera(40, 1, 1, 100_000)
@@ -142,13 +140,13 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
 
   const marker = new THREE.Mesh(
     new THREE.SphereGeometry(1.6, 16, 12),
-    new THREE.MeshBasicMaterial({ color: '#12a150', depthTest: false }),
+    new THREE.MeshBasicMaterial({ color: '#12a150', depthTest: false, transparent: true }),
   )
   marker.renderOrder = 1
   scene.add(marker)
 
   /** Dots on the ports a cable can go in. */
-  const dots = new THREE.InstancedMesh(new THREE.SphereGeometry(2.4, 16, 12), new THREE.MeshBasicMaterial({ color: '#1f5fbf' }), 0)
+  const dots = new THREE.InstancedMesh(new THREE.SphereGeometry(2.4, 16, 12), new THREE.MeshBasicMaterial({ color: '#1f5fbf', transparent: true }), 0) // see-through, like the marker, so the floor isn't drawn over them
   dots.frustumCulled = false
   scene.add(dots)
 
@@ -385,7 +383,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     // The realistic light one is dark enough for white parts to stand out, the dark ones light enough for black parts.
     const [light, night] = style === 'realistic' ? ['#cfd4db', '#474d58'] : ['#f4f5f7', '#3b414b']
     scene.background = isDrawn(style) ? null : new THREE.Color(dark ? night : light)
-    floor.material.color.set(dark ? '#656c78' : '#ffffff') // tints the lines
+    floor.material.uniforms.tint.value.set(dark ? '#656c78' : '#ffffff') // tints the lines
     outline.material.color.set(dark ? '#8fbcff' : '#1f5fbf')
   }
   function setDark(next: boolean) {
