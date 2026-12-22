@@ -1,0 +1,256 @@
+import * as THREE from 'three'
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import type { Part } from '../core/part.ts'
+import type { PlacedPart } from '../core/project.ts'
+import { PITCH } from '../core/shape.ts'
+import type { Vec3 } from '../core/vec.ts'
+
+const FLOOR_SQUARES = 60
+
+/** One stretch of a part's surface. Only the largest takes the colour the user picks. */
+interface Layer {
+  geometry: THREE.BufferGeometry
+  color: THREE.Color
+}
+
+function buildLayers(part: Part): Layer[] {
+  const position = new THREE.Float32BufferAttribute(part.positions, 3)
+  const normal = new THREE.Float32BufferAttribute(part.normals, 3)
+  const byColor = new Map<string, number[]>()
+  for (const { start, count, color } of part.colors) {
+    const key = color.join()
+    const indices = byColor.get(key) ?? []
+    byColor.set(key, indices)
+    for (let i = start; i < start + count; i++) indices.push(part.indices[i])
+  }
+  return [...byColor]
+    .sort((a, b) => b[1].length - a[1].length)
+    .map(([key, indices]) => {
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', position)
+      geometry.setAttribute('normal', normal)
+      geometry.setIndex(indices)
+      const [r, g, b] = key.split(',').map(Number)
+      return { geometry, color: new THREE.Color(r, g, b) }
+    })
+}
+
+function addLights(scene: THREE.Scene) {
+  scene.add(new THREE.HemisphereLight('#ffffff', '#9aa3b2', 2.2))
+  const sun = new THREE.DirectionalLight('#ffffff', 1.8)
+  sun.position.set(1, 2, 1.5)
+  scene.add(sun)
+}
+
+const matrixOf = ({ position, rotation }: PlacedPart) =>
+  new THREE.Matrix4().compose(new THREE.Vector3(...position), new THREE.Quaternion(...rotation), new THREE.Vector3(1, 1, 1))
+
+export type View = ReturnType<typeof createView>
+
+export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
+  const scene = new THREE.Scene()
+  scene.background = new THREE.Color('#f4f5f7')
+  addLights(scene)
+  const floor = new THREE.GridHelper(FLOOR_SQUARES * PITCH, FLOOR_SQUARES, '#b9c0cb', '#dde1e7')
+  floor.position.y = -0.1
+  scene.add(floor)
+
+  const camera = new THREE.PerspectiveCamera(40, 1, 1, 100_000)
+  camera.position.set(140, 170, 260)
+  const controls = new OrbitControls(camera, canvas)
+  controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
+
+  /** Draws one frame soon, only when something changed, so an idle page costs nothing. */
+  let queued = false
+  function redraw() {
+    if (queued) return
+    queued = true
+    requestAnimationFrame(() => {
+      queued = false
+      renderer.render(scene, camera)
+    })
+  }
+  controls.addEventListener('change', redraw)
+  new ResizeObserver(() => {
+    const { clientWidth, clientHeight } = canvas
+    if (!clientWidth || !clientHeight) return
+    renderer.setSize(clientWidth, clientHeight, false)
+    camera.aspect = clientWidth / clientHeight
+    camera.updateProjectionMatrix()
+    redraw()
+  }).observe(canvas)
+
+  /** Each shape is stored once and drawn in one go for all its copies. */
+  const batches = new Map<string, { layers: Layer[]; meshes: THREE.InstancedMesh[]; room: number; ids: number[] }>()
+
+  function grow(id: string, needed: number) {
+    const batch = batches.get(id) ?? { layers: buildLayers(library.get(id)!), meshes: [], room: 0, ids: [] }
+    batches.set(id, batch)
+    if (batch.room >= needed) return batch
+    for (const mesh of batch.meshes) {
+      scene.remove(mesh)
+      mesh.dispose()
+      ;(mesh.material as THREE.Material).dispose()
+    }
+    batch.room = Math.max(8, needed * 2)
+    batch.meshes = batch.layers.map(({ geometry, color }, i) => {
+      const material = new THREE.MeshStandardMaterial({ color: i ? color : '#ffffff', roughness: 0.6 })
+      const mesh = new THREE.InstancedMesh(geometry, material, batch.room)
+      mesh.userData.part = id
+      scene.add(mesh)
+      return mesh
+    })
+    return batch
+  }
+
+  const outline = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: '#1f5fbf' }))
+  outline.frustumCulled = false
+  scene.add(outline)
+  const boxEdges = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)).getAttribute('position')
+
+  const marker = new THREE.Mesh(
+    new THREE.SphereGeometry(1.6, 16, 12),
+    new THREE.MeshBasicMaterial({ color: '#12a150', depthTest: false }),
+  )
+  marker.renderOrder = 1
+  scene.add(marker)
+
+  /** Shows these parts, outlines the selected ones, and marks where a carried part has snapped. */
+  function show(parts: PlacedPart[], selected: Set<number>, snappedAt: Vec3 | null) {
+    const byShape = Map.groupBy(
+      parts.filter((p) => library.has(p.part)),
+      (p) => p.part,
+    )
+    for (const id of new Set([...batches.keys(), ...byShape.keys()])) {
+      const placed = byShape.get(id) ?? []
+      const batch = grow(id, placed.length)
+      batch.ids = placed.map((p) => p.id)
+      placed.forEach((p, i) => {
+        const matrix = matrixOf(p)
+        for (const mesh of batch.meshes) mesh.setMatrixAt(i, matrix)
+        batch.meshes[0].setColorAt(i, p.color ? new THREE.Color(p.color) : batch.layers[0].color)
+      })
+      for (const mesh of batch.meshes) {
+        mesh.count = placed.length
+        mesh.instanceMatrix.needsUpdate = true
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+        mesh.computeBoundingSphere()
+      }
+    }
+
+    const corners: number[] = []
+    const point = new THREE.Vector3()
+    for (const p of parts) {
+      const shape = library.get(p.part)
+      if (!shape || !selected.has(p.id)) continue
+      const box = new THREE.Box3(new THREE.Vector3(...shape.box[0]), new THREE.Vector3(...shape.box[1])).expandByScalar(0.4)
+      const [size, center] = [box.getSize(new THREE.Vector3()), box.getCenter(new THREE.Vector3())]
+      const matrix = matrixOf(p)
+      for (let i = 0; i < boxEdges.count; i++) {
+        point.fromBufferAttribute(boxEdges, i).multiply(size).add(center).applyMatrix4(matrix)
+        corners.push(point.x, point.y, point.z)
+      }
+    }
+    outline.geometry.dispose()
+    outline.geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(corners, 3))
+
+    marker.visible = snappedAt !== null
+    if (snappedAt) marker.position.set(...snappedAt)
+    redraw()
+  }
+
+  const raycaster = new THREE.Raycaster()
+  function aim(x: number, y: number) {
+    const pointer = new THREE.Vector2((x / canvas.clientWidth) * 2 - 1, 1 - (y / canvas.clientHeight) * 2)
+    raycaster.setFromCamera(pointer, camera)
+  }
+
+  /** The part under a point on the canvas. */
+  function pick(x: number, y: number): { id: number; at: Vec3 } | null {
+    aim(x, y)
+    const meshes = [...batches.values()].flatMap((b) => b.meshes)
+    const hit = raycaster.intersectObjects(meshes, false)[0]
+    if (!hit) return null
+    return { id: batches.get(hit.object.userData.part)!.ids[hit.instanceId!], at: hit.point.toArray() }
+  }
+
+  /** Where the pointer meets the level plane at `height`, or null if it points at the sky or far away. */
+  function onLevel(x: number, y: number, height: number): Vec3 | null {
+    aim(x, y)
+    const { origin, direction } = raycaster.ray
+    const reach = (height - origin.y) / direction.y
+    const limit = Math.max(3000, 3 * camera.position.distanceTo(controls.target)) // zoomed out, everything is far
+    return reach > 0 && reach < limit ? raycaster.ray.at(reach, new THREE.Vector3()).toArray() : null
+  }
+
+  /** Canvas position of a point, and its distance from the camera. */
+  function project(at: Vec3) {
+    const point = new THREE.Vector3(...at)
+    const depth = point.distanceTo(camera.position)
+    point.project(camera)
+    return { x: ((point.x + 1) / 2) * canvas.clientWidth, y: ((1 - point.y) / 2) * canvas.clientHeight, depth, visible: point.z < 1 }
+  }
+
+  /** Whether nothing but the parts in `ignore` hides a point. `slack` is how far inside its own part it may be, in mm. */
+  function canSee(at: Vec3, slack: number, ignore: Set<number>): boolean {
+    const away = new THREE.Vector3(...at).sub(camera.position)
+    raycaster.set(camera.position, away.clone().normalize())
+    raycaster.far = away.length() - slack
+    const hits = raycaster.intersectObjects([...batches.values()].flatMap((b) => b.meshes), false)
+    raycaster.far = Infinity
+    return hits.every((hit) => ignore.has(batches.get(hit.object.userData.part)!.ids[hit.instanceId!]))
+  }
+
+  function lookFrom(at: Vec3): Vec3 {
+    return new THREE.Vector3(...at).sub(camera.position).normalize().toArray()
+  }
+
+  /** Level directions closest to the camera's right and forward, so "left" means left on screen. */
+  function screenAxes(): { right: Vec3; forward: Vec3 } {
+    const away = controls.target.clone().sub(camera.position)
+    const forward: Vec3 = Math.abs(away.x) > Math.abs(away.z) ? [Math.sign(away.x), 0, 0] : [0, 0, Math.sign(away.z) || -1]
+    return { forward, right: [-forward[2], 0, forward[0]] }
+  }
+
+  function fit(parts: PlacedPart[]) {
+    const bounds = new THREE.Box3()
+    for (const p of parts) {
+      const shape = library.get(p.part)
+      if (shape) bounds.union(new THREE.Box3(new THREE.Vector3(...shape.box[0]), new THREE.Vector3(...shape.box[1])).applyMatrix4(matrixOf(p)))
+    }
+    if (bounds.isEmpty()) return
+    const sphere = bounds.getBoundingSphere(new THREE.Sphere())
+    const reach = (Math.max(sphere.radius, 30) * 1.1) / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.min(1, camera.aspect)
+    const back = camera.position.clone().sub(controls.target).setLength(reach)
+    controls.target.copy(sphere.center)
+    camera.position.copy(sphere.center).add(back)
+    controls.update()
+  }
+
+  return { show, pick, onLevel, project, canSee, lookFrom, screenAxes, fit, controls }
+}
+
+/** Draws a small picture of each part for the palette. */
+export function drawThumbnails(parts: Part[]): Map<string, string> {
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true })
+  renderer.setSize(96, 96, false)
+  const pictures = new Map<string, string>()
+  for (const part of parts) {
+    const scene = new THREE.Scene()
+    addLights(scene)
+    const layers = buildLayers(part)
+    for (const { geometry, color } of layers) scene.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, roughness: 0.6 })))
+    const { center, radius } = new THREE.Box3(new THREE.Vector3(...part.box[0]), new THREE.Vector3(...part.box[1])).getBoundingSphere(new THREE.Sphere())
+    const camera = new THREE.OrthographicCamera(-radius, radius, radius, -radius, 0, radius * 4)
+    camera.position.copy(center).add(new THREE.Vector3(1, 1.1, 1.6).setLength(radius * 2))
+    camera.lookAt(center)
+    renderer.render(scene, camera)
+    pictures.set(part.id, renderer.domElement.toDataURL())
+    for (const { geometry } of layers) geometry.dispose()
+  }
+  renderer.dispose()
+  renderer.forceContextLoss()
+  return pictures
+}

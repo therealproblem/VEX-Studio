@@ -1,0 +1,153 @@
+import type { Connector } from './connectors.ts'
+import type { Part } from './part.ts'
+import type { PlacedPart, Pose } from './project.ts'
+import { HALF_PITCH } from './shape.ts'
+import { add, compose, cross, distance, dot, inverse, mean, rotate, tidy, times, turn, turnBetween, type Vec3 } from './vec.ts'
+
+/** What each connector fits into. */
+const FITS: Partial<Record<Connector['kind'], Connector['kind'][]>> = {
+  pin: ['hole'],
+  shaft: ['hole', 'socket'],
+  rim: ['tire'],
+}
+
+const isMale = (c: Connector) => c.kind in FITS
+
+export function canJoin(a: Connector, b: Connector): boolean {
+  const [male, female] = isMale(a) ? [a, b] : [b, a]
+  if (!FITS[male.kind]?.includes(female.kind)) return false
+  return male.size === female.size && (female.through || male.tip === true)
+}
+
+export const inWorld = (c: Connector, pose: Pose): Connector => ({
+  ...c,
+  at: add(pose.position, rotate(pose.rotation, c.at)),
+  dir: rotate(pose.rotation, c.dir),
+  side: rotate(pose.rotation, c.side),
+})
+
+export interface JoinOptions {
+  /** Direction the camera looks. Pins go in from the camera's side. */
+  view: Vec3
+  /** Turn the part the other way round, where both ways fit. */
+  flip: boolean
+  /** Extra turn around the joint, in radians. */
+  spin: number
+}
+
+/** Where a part must go so that its connector `own` joins `target`, which is already in world space. */
+export function join(own: Connector, pose: Pose, target: Connector, { view, flip, spin }: JoinOptions): Pose {
+  const female = isMale(own) ? target : own
+  const now = rotate(pose.rotation, own.dir)
+  let dir = times(target.dir, -1)
+  if (female.through) {
+    const wanted = own.kind === 'pin' ? view : now
+    if (dot(dir, wanted) < 0 !== flip) dir = times(dir, -1)
+  }
+  let rotation = compose(turnBetween(now, dir), pose.rotation)
+
+  // Turn to the nearest quarter turn from the target, which squares up shafts and keeps parts on the grid.
+  const side = rotate(rotation, own.side)
+  const angle = Math.atan2(dot(cross(side, target.side), dir), dot(side, target.side))
+  const quarter = Math.PI / 2
+  rotation = compose(turn(dir, angle - quarter * Math.round(angle / quarter) + spin), rotation)
+  return { rotation, position: tidy(add(target.at, rotate(rotation, own.at), -1)) }
+}
+
+/** Moves a whole group the way its lead part moved. */
+export function follow(part: PlacedPart, from: Pose, to: Pose): PlacedPart {
+  const change = compose(to.rotation, inverse(from.rotation))
+  return {
+    ...part,
+    rotation: compose(change, part.rotation),
+    position: tidy(add(to.position, rotate(change, add(part.position, from.position, -1)))),
+  }
+}
+
+export interface Joint {
+  /** Part ids and the index of the connector used on each. */
+  male: [part: number, connector: number]
+  female: [part: number, connector: number]
+}
+
+const JOINED = 0.3 // mm
+
+/** Every place where two parts are joined. */
+export function findJoints(parts: PlacedPart[], library: Map<string, Part>): Joint[] {
+  const cell = (v: number) => Math.floor(v / 2)
+  const cells = new Map<string, { part: number; index: number; world: Connector }[]>()
+  const males: { part: number; index: number; world: Connector }[] = []
+  for (const placed of parts) {
+    library.get(placed.part)?.connectors.forEach((c, index) => {
+      const entry = { part: placed.id, index, world: inWorld(c, placed) }
+      if (isMale(c)) return void males.push(entry)
+      const key = entry.world.at.map(cell).join()
+      cells.get(key)?.push(entry) ?? cells.set(key, [entry])
+    })
+  }
+  const joints: Joint[] = []
+  for (const male of males) {
+    const near = male.world.at.map((v) => [...new Set([cell(v - JOINED), cell(v + JOINED)])])
+    for (const x of near[0])
+      for (const y of near[1])
+        for (const z of near[2])
+          for (const female of cells.get([x, y, z].join()) ?? []) {
+            if (female.part === male.part || distance(female.world.at, male.world.at) > JOINED) continue
+            if (Math.abs(dot(female.world.dir, male.world.dir)) < 0.999 || !canJoin(male.world, female.world)) continue
+            joints.push({ male: [male.part, male.index], female: [female.part, female.index] })
+          }
+  }
+  return joints
+}
+
+/** The parts in `start` and every part joined to them, directly or through others. */
+export function joinedTo(start: Iterable<number>, joints: Joint[]): Set<number> {
+  const piece = new Set(start)
+  for (let before = 0; before < piece.size; ) {
+    before = piece.size
+    for (const { male, female } of joints) if (piece.has(male[0]) || piece.has(female[0])) piece.add(male[0]).add(female[0])
+  }
+  return piece
+}
+
+/** Within 60 degrees of straight behind the pull. */
+const BEHIND = 0.5
+
+/**
+ * The parts that come along when `id` is pulled out of its piece. Whatever hangs off it on the side being pulled away
+ * from stays, and the rest follows, so a part in the middle splits the piece in two instead of coming out alone.
+ * `behind` scores a point from 1 (straight behind the pull) to -1 (straight ahead).
+ */
+export function pullOff(id: number, parts: PlacedPart[], library: Map<string, Part>, behind: (at: Vec3) => number): Set<number> {
+  const byId = new Map(parts.map((p) => [p.id, p]))
+  const shapeOf = (part: number) => library.get(byId.get(part)!.part)!
+  const own: Joint[] = []
+  const others: Joint[] = []
+  for (const j of findJoints(parts, library)) (j.male[0] === id || j.female[0] === id ? own : others).push(j)
+
+  const branches: { ids: Set<number>; spots: Vec3[] }[] = []
+  for (const { male, female } of own) {
+    const [mine, other] = male[0] === id ? [male, female[0]] : [female, male[0]]
+    const joint = inWorld(shapeOf(id).connectors[mine[1]], byId.get(id)!)
+    // The joint is inside this part, so step out to the side the other part is on. That tells stacked beams apart.
+    const [low, high] = shapeOf(other).box
+    const { position, rotation } = byId.get(other)!
+    const middle = add(position, rotate(rotation, mean([low, high])))
+    const out = dot(joint.dir, add(middle, joint.at, -1))
+    const spot = add(joint.at, joint.dir, Math.max(-HALF_PITCH, Math.min(HALF_PITCH, out)))
+    const known = branches.find((b) => b.ids.has(other))
+    if (known) known.spots.push(spot)
+    else branches.push({ ids: joinedTo([other], others), spots: [spot] })
+  }
+
+  // A pin holding nothing else isn't a side to split from. It stays in the part, unless pins are all there is.
+  const isLoosePin = (b: { ids: Set<number> }) => b.ids.size === 1 && shapeOf([...b.ids][0]).connectors.every((c) => c.kind === 'pin')
+  const pins = branches.filter(isLoosePin)
+  const sides = branches
+    .filter((b) => !isLoosePin(b))
+    .map((b) => ({ ids: b.ids, score: behind(mean(b.spots)) }))
+    .sort((a, b) => b.score - a.score)
+  if (!sides.length) return new Set([id])
+  const follows = sides.filter((s, i) => i > 0 && (s.score < BEHIND || i === sides.length - 1))
+  return new Set([id, ...[...pins, ...follows].flatMap((b) => [...b.ids])])
+}

@@ -1,4 +1,4 @@
-export type Vec3 = [number, number, number]
+import { add, anySide, cross, distance, dot, flatten, length, mean, times, type Vec3 } from './vec.ts'
 
 export interface Mesh {
   positions: number[]
@@ -27,7 +27,9 @@ export const PIN_HOLE_RADIUS = 2.1
 const TOLERANCE = 0.03
 const BINS = 36
 
-interface Wall {
+export interface Wall {
+  /** True for the inside of a hole, false for the outside of a peg. */
+  hollow: boolean
   axis: Vec3
   /** Point on the axis line closest to the origin. */
   line: Vec3
@@ -38,21 +40,8 @@ interface Wall {
   covered: boolean[]
 }
 
-const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-const add = (a: Vec3, b: Vec3, scale = 1): Vec3 => [a[0] + b[0] * scale, a[1] + b[1] * scale, a[2] + b[2] * scale]
-const times = (a: Vec3, scale: number): Vec3 => [a[0] * scale, a[1] * scale, a[2] * scale]
-const cross = (a: Vec3, b: Vec3): Vec3 => [
-  a[1] * b[2] - a[2] * b[1],
-  a[2] * b[0] - a[0] * b[2],
-  a[0] * b[1] - a[1] * b[0],
-]
-const length = (a: Vec3) => Math.sqrt(dot(a, a))
-const distance = (a: Vec3, b: Vec3) => length(add(a, b, -1))
-const mean = (points: Vec3[]) => times(points.reduce((sum, p) => add(sum, p), [0, 0, 0]), 1 / points.length)
-const flatten = (p: Vec3, axis: Vec3) => add(p, axis, -dot(p, axis))
-
-/** Reads a CAD surface as the inside wall of a cylinder, or null if it is any other shape. */
-function holeWall(mesh: Mesh, face: { first: number; last: number }): Wall | null {
+/** Reads a CAD surface as the wall of a cylinder, or null if it is any other shape. */
+function cylinderWall(mesh: Mesh, face: { first: number; last: number }): Wall | null {
   const corners = mesh.indices.slice(face.first * 3, (face.last + 1) * 3)
   const at = (values: number[], i: number): Vec3 => [values[i * 3], values[i * 3 + 1], values[i * 3 + 2]]
   const points = corners.map((i) => at(mesh.positions, i))
@@ -71,11 +60,11 @@ function holeWall(mesh: Mesh, face: { first: number; last: number }): Wall | nul
   if (axis.some((v) => Math.abs(v) > 0.9999)) axis = axis.map(Math.round) as Vec3
   // Opposite axes describe the same hole: pick one so its walls can be matched up.
   if (axis.find((v) => Math.abs(v) > 1e-2)! < 0) axis = times(axis, -1)
-  if (normals.some((n) => Math.abs(dot(n, axis)) > 0.02)) return null
+  // Loose, because normals tilt near slots. The circle check below is the strict one.
+  if (normals.some((n) => Math.abs(dot(n, axis)) > 0.06)) return null
 
   // Directions u and v depend only on the axis, so walls of one hole share the same angles.
-  const helper: Vec3 = Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]
-  const u = times(flatten(helper, axis), 1 / length(flatten(helper, axis)))
+  const u = anySide(axis)
   const v = cross(axis, u)
 
   // Least-squares circle through the points, looking down the axis.
@@ -98,7 +87,8 @@ function holeWall(mesh: Mesh, face: { first: number; last: number }): Wall | nul
   const spokes = flat.map(([x, y]) => [x - cx, y - cy])
   if (!spokes.every(([x, y]) => Math.abs(Math.hypot(x, y) - radius) < TOLERANCE)) return null
   // A hole's normals point at its axis. A peg's point away.
-  if (spokes.some(([x, y], i) => x * dot(normals[i], u) + y * dot(normals[i], v) > 0)) return null
+  const outward = spokes.map(([x, y], i) => x * dot(normals[i], u) + y * dot(normals[i], v) > 0)
+  if (outward.some((o) => o !== outward[0])) return null
 
   const angles = spokes.map(([x, y]) => Math.atan2(y, x))
   const covered = Array<boolean>(BINS).fill(false)
@@ -113,7 +103,7 @@ function holeWall(mesh: Mesh, face: { first: number; last: number }): Wall | nul
 
   const along = points.map((p) => dot(p, axis))
   const line = flatten(add(add(middle, u, cx), v, cy), axis)
-  return { axis, line, radius, from: Math.min(...along), to: Math.max(...along), covered }
+  return { hollow: !outward[0], axis, line, radius, from: Math.min(...along), to: Math.max(...along), covered }
 }
 
 const sameHole = (a: Wall, b: Wall) =>
@@ -123,12 +113,12 @@ const sameHole = (a: Wall, b: Wall) =>
   a.from < b.to + TOLERANCE &&
   b.from < a.to + TOLERANCE
 
+export const findWalls = (mesh: Mesh): Wall[] => mesh.faces.map((face) => cylinderWall(mesh, face)).filter((w) => w !== null)
+
 /** Finds round holes. CAD often splits one hole into two half walls, so touching walls are joined first. */
-export function findHoles(mesh: Mesh): Hole[] {
+export function findHoles(walls: Wall[]): Hole[] {
   let holes: Wall[] = []
-  for (const face of mesh.faces) {
-    const wall = holeWall(mesh, face)
-    if (!wall) continue
+  for (const wall of walls.filter((w) => w.hollow)) {
     const touching = holes.filter((h) => sameHole(h, wall))
     holes = holes.filter((h) => !touching.includes(h))
     holes.push(
@@ -152,18 +142,4 @@ export function findHoles(mesh: Mesh): Hole[] {
       radius: h.radius,
       depth: h.to - h.from,
     }))
-}
-
-/**
- * Furthest any pin hole sits from the half-pitch grid, or null if there are no two to compare.
- * VEX IQ pin holes are one pitch apart, with extra holes halfway between.
- */
-export function gridError(holes: Hole[]): number | null {
-  const pinHoles = holes.filter((h) => Math.abs(h.radius - PIN_HOLE_RADIUS) < TOLERANCE)
-  const errors = pinHoles.flatMap((a) => {
-    const first = pinHoles.find((b) => dot(a.axis, b.axis) > 0.9999)!
-    if (first === a) return []
-    return flatten(add(a.center, first.center, -1), a.axis).map((d) => Math.abs(d - Math.round(d / HALF_PITCH) * HALF_PITCH))
-  })
-  return errors.length ? Math.max(...errors) : null
 }

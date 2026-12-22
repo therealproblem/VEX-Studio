@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
-import { findHoles, gridError, type Mesh, type Vec3 } from './holes.ts'
+import { findHoles, findWalls, type Mesh } from './shape.ts'
+import type { Vec3 } from './vec.ts'
 
 const emptyMesh = (): Mesh => ({ positions: [], normals: [], indices: [], faces: [] })
 
@@ -25,7 +26,7 @@ test('joins two half walls into one hole and measures it', () => {
   const mesh = emptyMesh()
   addWall(mesh, [12, -7, 3], 2.1, 6, 33, 180)
   addWall(mesh, [12, -7, 3], 2.1, 6, 213, 180)
-  const holes = findHoles(mesh)
+  const holes = findHoles(findWalls(mesh))
   expect(holes).toHaveLength(1)
   expect(holes[0].radius).toBeCloseTo(2.1)
   expect(holes[0].depth).toBeCloseTo(6)
@@ -41,30 +42,12 @@ test('ignores pegs, rounded inside corners and flat faces', () => {
   const v = mesh.positions.length / 3
   mesh.indices.push(v - 3, v - 2, v - 1)
   mesh.faces.push({ first: mesh.indices.length / 3 - 1, last: mesh.indices.length / 3 - 1 })
-  expect(findHoles(mesh)).toEqual([])
+  expect(findHoles(findWalls(mesh))).toEqual([])
 })
 
 test('keeps holes in two separate walls apart even when they line up', () => {
   const mesh = emptyMesh()
   addWall(mesh, [0, 0, 0], 2, 3, 0, 360)
   addWall(mesh, [0, 0, 20], 2, 3, 0, 360)
-  expect(findHoles(mesh)).toHaveLength(2)
-})
-
-test('grid error is zero on the half-pitch grid and measures holes that miss it', () => {
-  const mesh = emptyMesh()
-  for (const [x, y] of [[0, 0], [12.7, 0], [6.35, 6.35]]) addWall(mesh, [x + 1, y + 2, 0], 2.1, 6, 0, 360)
-  expect(gridError(findHoles(mesh))).toBeCloseTo(0)
-  addWall(mesh, [26.4, 2, 0], 2.1, 6, 0, 360) // one pitch would be 25.4 + 1
-  expect(gridError(findHoles(mesh))).toBeCloseTo(0)
-  addWall(mesh, [40, 2, 0], 2.1, 6, 0, 360) // 0.9 mm past 38.1 + 1
-  expect(gridError(findHoles(mesh))).toBeCloseTo(0.9)
-  expect(gridError([])).toBeNull()
-})
-
-test('grid error ignores round holes that are not for pins', () => {
-  const mesh = emptyMesh()
-  for (const x of [0, 12.7]) addWall(mesh, [x, 0, 0], 2.1, 6, 0, 360)
-  for (const x of [3, 20]) addWall(mesh, [x, 0, 0], 6.75, 6, 0, 360)
-  expect(gridError(findHoles(mesh))).toBeCloseTo(0)
+  expect(findHoles(findWalls(mesh))).toHaveLength(2)
 })

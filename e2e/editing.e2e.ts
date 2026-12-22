@@ -1,0 +1,222 @@
+import { expect, test } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
+import { Studio } from './studio.ts'
+
+let studio: Studio
+test.beforeEach(async ({ page }) => {
+  studio = new Studio(page)
+  await studio.open()
+})
+
+/** Puts a part on the floor at a spot given as a fraction of the 3D view. */
+async function placeAt(name: string, across: number, down: number) {
+  const box = (await studio.page.locator('#view').boundingBox())!
+  await studio.take(name)
+  await studio.page.mouse.click(box.x + box.width * across, box.y + box.height * down)
+  await studio.press('Escape')
+  return studio.lastId()
+}
+const message = () => studio.page.locator('#message')
+const button = (name: string) => studio.page.getByRole('button', { name, exact: true })
+const positions = async () => (await studio.project()).parts.map((p) => p.position)
+
+test('search narrows the palette', async ({ page }) => {
+  const shown = page.locator('#palette li:visible')
+  await expect(shown).toHaveCount(20)
+  await page.getByLabel('Search parts').fill('beam 12')
+  await expect(shown).toHaveText(['1x12 Beam', '2x12 Beam'])
+  await page.getByLabel('Search parts').fill('zzz')
+  await expect(page.getByText('No parts match.')).toBeVisible()
+})
+
+test('copy, colour, rotate and delete can all be undone and redone', async () => {
+  await placeAt('1x4 Beam', 0.4, 0.5)
+  const placed = await studio.project()
+
+  await studio.press('ControlOrMeta+d')
+  const box = (await studio.page.locator('#view').boundingBox())!
+  await studio.page.mouse.click(box.x + box.width * 0.6, box.y + box.height * 0.6)
+  await button('Red').click()
+  await button('Rotate').click()
+  const edited = await studio.project()
+  expect(edited.parts).toHaveLength(2)
+  expect(edited.parts[0]).toEqual(placed.parts[0])
+  expect(edited.parts[1].color).toBe('#d22630')
+  expect(edited.parts[1].rotation).not.toEqual(placed.parts[0].rotation)
+
+  await studio.press('Backspace')
+  expect((await studio.project()).parts).toHaveLength(1)
+
+  for (let i = 0; i < 4; i++) await studio.press('ControlOrMeta+z')
+  expect(await studio.project()).toEqual(placed)
+  for (let i = 0; i < 3; i++) await button('Redo').click()
+  expect(await studio.project()).toEqual(edited)
+})
+
+test('dragging moves a part, and Escape puts it back', async ({ page }) => {
+  const id = await placeAt('1x4 Beam', 0.4, 0.5)
+  const [before] = await positions()
+  // Take hold between two holes, where there is plastic under the pointer.
+  const grip = await studio.between(id, [6.35, 0, 0], [19.05, 0, 0])
+  await page.mouse.move(grip.x, grip.y)
+  await page.mouse.down()
+  await page.mouse.move(grip.x + 120, grip.y + 40, { steps: 4 })
+  await studio.press('Escape')
+  await page.mouse.up()
+  expect(await positions()).toEqual([before])
+
+  await page.mouse.move(grip.x, grip.y)
+  await page.mouse.down()
+  await page.mouse.move(grip.x + 120, grip.y + 40, { steps: 4 })
+  await page.mouse.up()
+  const [after] = await positions()
+  expect(after).not.toEqual(before)
+  expect(after[1]).toBe(before[1]) // stays on the floor
+  for (const i of [0, 2]) expect((after[i] - before[i]) / 6.35).toBeCloseTo(Math.round((after[i] - before[i]) / 6.35))
+})
+
+test('joined parts move as one, and Shift-drag pulls one off', async ({ page }) => {
+  const loose = await placeAt('1x4 Beam', 0.25, 0.7)
+  const beam = await placeAt('1x4 Beam', 0.5, 0.45)
+  await studio.orbit(0, 160)
+  const pin = await studio.attach('1x1 Connector Pin', beam, [0, 0, 0])
+  const top = await studio.attach('1x4 Beam', pin, await studio.freeEnd(pin))
+  const joints = await studio.joints()
+  expect(joints).toHaveLength(2)
+
+  const at = async () => new Map((await studio.project()).parts.map((p) => [p.id, p.position]))
+  const moves = (a: Awaited<ReturnType<typeof at>>, b: typeof a) =>
+    Object.fromEntries([...b].map(([id, p]) => [id, p.map((v, i) => Math.round((v - a.get(id)![i]) * 1000) / 1000 + 0)]))
+  const drag = async (id: number, x: number, y: number) => {
+    const grip = await studio.between(id, [6.35, 0, 0], [19.05, 0, 0])
+    await page.mouse.move(grip.x, grip.y)
+    await page.mouse.down()
+    await page.mouse.move(grip.x + x, grip.y + y, { steps: 5 })
+    await page.mouse.up()
+  }
+
+  const start = await at()
+  await drag(top, 90, -90)
+  const dragged = await at()
+  const { [loose]: still, [beam]: a, [pin]: b, [top]: c } = moves(start, dragged)
+  expect(Math.hypot(...a)).toBeGreaterThan(10)
+  expect([b, c, still]).toEqual([a, a, [0, 0, 0]])
+  expect(await studio.joints()).toEqual(joints)
+
+  await studio.press('e')
+  const up = [0, 6.35, 0]
+  expect(moves(dragged, await at())).toEqual({ [loose]: [0, 0, 0], [beam]: up, [pin]: up, [top]: up })
+  await studio.press('r', 't')
+  expect(await studio.joints()).toEqual(joints)
+  await studio.press('ControlOrMeta+z', 'ControlOrMeta+z', 'ControlOrMeta+z')
+  expect(await at()).toEqual(dragged)
+
+  await page.keyboard.down('Shift')
+  await drag(top, -150, 60)
+  await page.keyboard.up('Shift')
+  const pulled = moves(dragged, await at())
+  expect(Math.hypot(...pulled[top])).toBeGreaterThan(10)
+  expect([pulled[loose], pulled[beam], pulled[pin]]).toEqual([[0, 0, 0], [0, 0, 0], [0, 0, 0]])
+  expect(await studio.jointsOf(top)).toEqual([])
+
+  // Only the part that was dragged is still selected, so Delete can't take the whole piece.
+  await studio.press('ControlOrMeta+z', 'Escape')
+  await drag(top, 90, -90)
+  await studio.press('Delete')
+  expect([...(await at()).keys()]).toEqual([loose, beam, pin])
+})
+
+test('Shift-drag on a middle part splits the piece on the side pulled away from', async ({ page }) => {
+  await studio.orbit(0, 160)
+  const first = await placeAt('1x4 Beam', 0.35, 0.5)
+  const pinA = await studio.attach('1x1 Connector Pin', first, [19.05, 0, 0])
+  const middle = await studio.attach('1x4 Beam', pinA, await studio.freeEnd(pinA))
+  const used = (await studio.joints()).find((j) => j.female[0] === middle)!.female[1]
+  // The other end of the middle beam, whichever way round it went on.
+  const holes = [-19.05, -6.35, 6.35, 19.05]
+  const pinB = await studio.attach('1x1 Connector Pin', middle, [used < 2 ? holes[3] : holes[0], 0, 0])
+  const last = await studio.attach('1x4 Beam', pinB, await studio.freeEnd(pinB))
+  expect(await studio.pieces()).toBe(1)
+  const before = await studio.project()
+
+  const grip = await studio.between(middle, [-6.35, 0, 0], [6.35, 0, 0])
+  const [a, b] = [await studio.between(pinA, [0, 0, -3.175], [0, 0, 3.175]), await studio.between(pinB, [0, 0, -3.175], [0, 0, 3.175])]
+  const length = Math.hypot(b.x - a.x, b.y - a.y)
+  const pull = async (way: 1 | -1) => {
+    const [x, y] = [((b.x - a.x) / length) * way * 160, ((b.y - a.y) / length) * way * 160]
+    await page.keyboard.down('Shift')
+    await page.mouse.move(grip.x, grip.y)
+    await page.mouse.down()
+    await page.mouse.move(grip.x + x, grip.y + y, { steps: 10 })
+    await page.mouse.up()
+    await page.keyboard.up('Shift')
+    const after = await studio.project()
+    expect(await studio.pieces()).toBe(2)
+    return after.parts.filter((p, i) => p.position.join() !== before.parts[i].position.join()).map((p) => p.id)
+  }
+  expect(await pull(1)).toEqual([middle, pinB, last]) // away from the first beam
+  await studio.press('ControlOrMeta+z')
+  expect(await studio.project()).toEqual(before)
+  expect(await pull(-1)).toEqual([first, pinA, middle]) // away from the last beam
+})
+
+test('a part can be placed and nudged with the keyboard alone', async ({ page }) => {
+  await button('1x4 Beam').focus()
+  await studio.press('Enter') // take it
+  await expect(page.locator('#view')).toBeFocused()
+  await studio.press('Enter', 'Escape') // put it down
+  const [before] = await positions()
+  await studio.press('e', 'Shift+e')
+  const [after] = await positions()
+  expect(after[1] - before[1]).toBeCloseTo(6.35 + 3.175)
+})
+
+test('the model is still there after a reload', async ({ page }) => {
+  await placeAt('Smart Motor', 0.5, 0.5)
+  await expect(page.locator('#saved')).toHaveText('1 part. Saved in this browser')
+  const before = await studio.project()
+  await page.reload()
+  await expect(button('Gyro Sensor')).toBeVisible()
+  await expect.poll(() => studio.project()).toEqual(before)
+
+  // Closing the page straight after a change must not lose it either.
+  await placeAt('1x4 Beam', 0.3, 0.6)
+  await page.reload()
+  await expect(button('Gyro Sensor')).toBeVisible()
+  await expect.poll(async () => (await studio.project()).parts.length).toBe(2)
+})
+
+test('a saved file opens again, and a bad file changes nothing', async ({ page }) => {
+  await placeAt('1x4 Beam', 0.4, 0.5)
+  await placeAt('Smart Motor', 0.6, 0.5)
+  const before = await studio.project()
+  const [download] = await Promise.all([page.waitForEvent('download'), button('Save file').click()])
+  expect(download.suggestedFilename()).toBe('robot.vexstudio.json')
+  const saved = await readFile(await download.path())
+
+  await button('New').click()
+  expect((await studio.project()).parts).toHaveLength(0)
+  const upload = (name: string, buffer: Buffer) => page.locator('#file').setInputFiles({ name, mimeType: 'application/json', buffer })
+
+  await upload('robot.json', saved)
+  await expect(message()).toContainText('Opened robot.json')
+  expect(await studio.project()).toEqual(before)
+
+  await upload('notes.json', Buffer.from('{"hello": 1}'))
+  await expect(message()).toContainText('not a brick studio project')
+  expect(await studio.project()).toEqual(before)
+
+  const unknown = { ...before, parts: [...before.parts, { ...before.parts[0], id: 99, part: '228-0000' }] }
+  await upload('newer.json', Buffer.from(JSON.stringify(unknown)))
+  await expect(message()).toContainText("1 part can't be shown")
+  expect(await studio.project()).toEqual(unknown) // kept, so saving again doesn't lose it
+})
+
+test('a damaged autosave is reported and kept', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('vex-studio.project', '{"broken'))
+  await page.reload()
+  await expect(message()).toContainText("couldn't be opened")
+  await placeAt('1x4 Beam', 0.4, 0.5)
+  await expect(page.locator('#saved')).toContainText('Saved')
+  expect(await page.evaluate(() => localStorage.getItem('vex-studio.project.damaged'))).toBe('{"broken')
+})

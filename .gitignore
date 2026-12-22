@@ -7,3 +7,5 @@ CAD/
 vex-cad/
 *.[sS][tT][eE][pP]
 *.zip
+test-results/
+playwright-report/

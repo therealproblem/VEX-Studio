@@ -1,15 +1,17 @@
 import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
-import { convertStep } from './step.ts'
+import { findHoles, findWalls } from '../../src/core/shape.ts'
+import { convertStep, readStep } from './step.ts'
 
 const fixture = (path: string) => readFileSync(`node_modules/occt-import-js/test/testfiles/${path}`)
 
 test.each(['mm', 'in', 'm'])('a cube drawn in %s comes out in millimetres', (unit) => {
-  expect(convertStep('cube', 'Cube', fixture(`cube-units/cube-${unit}.step`)).size).toEqual([1000, 1000, 1000])
+  const { box } = convertStep({ id: 'cube', name: 'Cube', file: '' }, fixture(`cube-units/cube-${unit}.step`))
+  expect(box).toEqual([[0, 0, 0], [1000, 1000, 1000]])
 })
 
 test('finds the bolt holes in a real assembly', () => {
-  const { holes } = convertStep('as1', 'Assembly', fixture('cax-if/as1-oc-214.stp'))
+  const holes = readStep('Assembly', fixture('cax-if/as1-oc-214.stp')).flatMap((body) => findHoles(findWalls(body)))
   // Six bolts pass through the 20 mm plate, at these positions read from the bolts themselves.
   const bolts = [[25, 75], [47.5, 62.01], [47.5, 87.99], [155, 75], [132.5, 87.99], [132.5, 62.01]]
   for (const [x, y] of bolts) {
@@ -22,5 +24,5 @@ test('finds the bolt holes in a real assembly', () => {
 })
 
 test('rejects a file that is not STEP', () => {
-  expect(() => convertStep('x', 'Broken', new TextEncoder().encode('nope'))).toThrow('Broken')
+  expect(() => readStep('Broken', new TextEncoder().encode('nope'))).toThrow('Broken')
 })
