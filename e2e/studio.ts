@@ -21,8 +21,11 @@ export class Studio {
 
   async open() {
     await this.page.goto('/')
-    await expect(this.page.getByRole('button', { name: 'Gyro Sensor' })).toBeVisible()
+    await this.ready()
   }
+
+  /** The parts are listed last, once the saved project is back. */
+  ready = () => expect(this.page.locator('#palette summary').first()).toBeVisible()
 
   project = () => this.page.evaluate(() => studio.project())
   joints = () => this.page.evaluate(() => studio.joints())
@@ -49,8 +52,11 @@ export class Studio {
     return { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }
   }
 
+  /** Finds a part in the palette and takes it, which first loads its shape. */
   async take(name: string) {
+    await this.page.getByLabel('Search parts').fill(name)
     await this.page.getByRole('button', { name, exact: true }).click()
+    await expect(this.page.locator('#hint')).toContainText('Click to place')
   }
 
   async press(...keys: string[]) {

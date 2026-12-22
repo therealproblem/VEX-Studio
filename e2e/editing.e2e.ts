@@ -20,13 +20,60 @@ const message = () => studio.page.locator('#message')
 const button = (name: string) => studio.page.getByRole('button', { name, exact: true })
 const positions = async () => (await studio.project()).parts.map((p) => p.position)
 
-test('search narrows the palette', async ({ page }) => {
+test('parts are browsed by group, and only load when picked', async ({ page }) => {
   const shown = page.locator('#palette li:visible')
-  await expect(shown).toHaveCount(20)
+  const loaded = () => page.evaluate(() => [...(window as any).studio.library.keys()])
+  await expect(shown).toHaveCount(0)
+  await page.locator('summary', { hasText: 'Plates' }).click()
+  await expect(button('3x3 Plate')).toBeVisible()
+  await expect(button('3x3 Plate').locator('img')).toHaveJSProperty('naturalWidth', 96)
+  await expect(button('1x4 Beam')).toBeHidden()
+  expect(await loaded()).toEqual([])
+
+  await button('3x3 Plate').click()
+  await expect(button('3x3 Plate')).toHaveAttribute('aria-pressed', 'true')
+  await expect.poll(loaded).toEqual(['228-2500-031'])
+})
+
+test('a part that is still loading can be swapped or put back', async ({ page }) => {
+  // Hold the beam's shape back until the test lets it through.
+  let release = () => {}
+  const held = new Promise<void>((resolve) => (release = resolve))
+  await page.route('**/228-2500-003.json', async (route) => {
+    await held
+    await route.continue()
+  })
+  await page.getByLabel('Search parts').fill('1x4 beam')
+  await button('1x4 Beam').click()
+  await expect(button('1x4 Beam')).toHaveAttribute('aria-pressed', 'true')
+  await studio.take('Smart Motor')
+  const arrived = page.waitForResponse('**/228-2500-003.json')
+  release()
+  await (await arrived).finished()
+  await page.locator('#view').click()
+  expect((await studio.project()).parts.map((p) => p.part)).toEqual(['228-2560'])
+
+  // A shape that can't be loaded says so, and works on the next try.
+  await studio.press('Escape')
+  await page.route('**/228-2500-004.json', (route) => route.abort(), { times: 1 })
+  await page.getByLabel('Search parts').fill('1x5 beam')
+  await button('1x5 Beam').click()
+  await expect(message()).toContainText("couldn't be loaded")
+  await studio.take('1x5 Beam')
+})
+
+test('search looks in every group, and clearing it goes back', async ({ page }) => {
+  const shown = page.locator('#palette li:visible')
+  await page.locator('summary', { hasText: 'Pins' }).click()
+  const pins = await shown.allTextContents()
   await page.getByLabel('Search parts').fill('beam 12')
-  await expect(shown).toHaveText(['1x12 Beam', '2x12 Beam'])
+  await expect(shown).toHaveText(['1x12 Beam', '2x12 Beam', '12x Robot Arm Beam'])
+  await page.getByLabel('Search parts').fill('228-2500-060')
+  await expect(shown).toHaveText(['1x1 Connector Pin'])
   await page.getByLabel('Search parts').fill('zzz')
   await expect(page.getByText('No parts match.')).toBeVisible()
+  await page.getByLabel('Search parts').fill('')
+  await expect(shown).toHaveText(pins)
 })
 
 test('copy, colour, rotate and delete can all be undone and redone', async () => {
@@ -161,6 +208,8 @@ test('Shift-drag on a middle part splits the piece on the side pulled away from'
 })
 
 test('a part can be placed and nudged with the keyboard alone', async ({ page }) => {
+  await page.locator('#palette summary').first().focus()
+  await studio.press('Enter') // open the beams
   await button('1x4 Beam').focus()
   await studio.press('Enter') // take it
   await expect(page.locator('#view')).toBeFocused()
@@ -176,13 +225,13 @@ test('the model is still there after a reload', async ({ page }) => {
   await expect(page.locator('#saved')).toHaveText('1 part. Saved in this browser')
   const before = await studio.project()
   await page.reload()
-  await expect(button('Gyro Sensor')).toBeVisible()
+  await studio.ready()
   await expect.poll(() => studio.project()).toEqual(before)
 
   // Closing the page straight after a change must not lose it either.
   await placeAt('1x4 Beam', 0.3, 0.6)
   await page.reload()
-  await expect(button('Gyro Sensor')).toBeVisible()
+  await studio.ready()
   await expect.poll(async () => (await studio.project()).parts.length).toBe(2)
 })
 

@@ -1,11 +1,11 @@
-import type { Part } from '../core/part.ts'
+import type { Part, PartListing } from '../core/part.ts'
 import { commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo, type History, type PlacedPart, type Project } from '../core/project.ts'
 import { HALF_PITCH } from '../core/shape.ts'
 import { findJoints, follow, inWorld, joinedTo, pullOff } from '../core/snap.ts'
 import { add, compose, NO_TURN, times, turn, type Vec3 } from '../core/vec.ts'
 import { aimCarry, carriedParts, startCarry, turnCarry, type Carry } from './carry.ts'
 import { createStepsPanel } from './steps-panel.ts'
-import { createView, drawThumbnails } from './view.ts'
+import { createView } from './view.ts'
 
 const STORE = 'vex-studio.project'
 const COLORS = { White: '#f2f2f2', Grey: '#9a9da1', Black: '#2b2d30', Red: '#d22630', Orange: '#ff8200', Yellow: '#ffcd00', Green: '#00933b', Blue: '#0077c8', Purple: '#5f259f', Pink: '#e0458b' }
@@ -17,13 +17,17 @@ const search = get<HTMLInputElement>('search')
 const file = get<HTMLInputElement>('file')
 const button = (id: string) => get<HTMLButtonElement>(id)
 
+/** Shapes loaded so far. */
 const library = new Map<string, Part>()
+/** Thumbnail of every part there is, loaded or not. */
 const pictures = new Map<string, string>()
 const view = createView(canvas, library)
 const steps = createStepsPanel(view, library, pictures)
 let history: History = { past: [], present: EMPTY, future: [] }
 let selected = new Set<number>()
 let carry: Carry | null = null
+/** The part picked in the palette, while its shape loads. */
+let wanted: string | null = null
 let copied: PlacedPart[] = []
 let pointer = { x: 0, y: 0 }
 
@@ -46,8 +50,9 @@ function render() {
   button('copy').disabled = !selected.size || !!carry
   for (const id of ['rotate', 'tip', 'delete']) button(id).disabled = nothing
   for (const b of get('colors').querySelectorAll('button')) b.disabled = nothing
-  for (const b of palette.querySelectorAll('button'))
-    b.setAttribute('aria-pressed', String(carry?.kind === 'new' && carry.lead.part === b.dataset.part))
+  const taken = wanted ?? (carry?.kind === 'new' ? carry.lead.part : null)
+  palette.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false')
+  if (taken) palette.querySelector(`[data-part="${taken}"]`)!.setAttribute('aria-pressed', 'true')
 
   get('hint').textContent = carry
     ? 'Click to place. R rotate, T tip over, Tab next hole, Esc stop.'
@@ -90,18 +95,39 @@ const change = (next: Project) => {
   setHistory(commit(history, next))
 }
 
+const read = async (path: string) => {
+  const response = await fetch(`/vex-cad/parts/${path}`)
+  if (!response.ok) throw new Error(`${path}: ${response.status}`)
+  return response.json()
+}
+
+/** Loads the shapes of these parts. Any that can't be loaded stay out of the library. */
+async function loadShapes(parts: string[]) {
+  const needed = [...new Set(parts)].filter((id) => pictures.has(id) && !library.has(id))
+  await Promise.all(
+    needed.map((id) =>
+      read(`${id}.json`).then(
+        (part: Part) => library.set(id, part),
+        (error) => console.error(error),
+      ),
+    ),
+  )
+}
+
 function mentionMissing(project: Project) {
   const missing = project.parts.filter((p) => !library.has(p.part))
   if (missing.length)
     say(`${missing.length} ${missing.length === 1 ? 'part' : 'parts'} can't be shown. Missing from your library: ${[...new Set(missing.map((p) => p.part))].join(', ')}`)
 }
 
-function restore() {
+async function restore() {
   const text = localStorage.getItem(STORE)
   if (!text) return
   try {
-    history = { past: [], present: parseProject(text), future: [] }
-    lastSaved = history.present
+    const project = parseProject(text)
+    await loadShapes(project.parts.map((p) => p.part))
+    history = { past: [], present: project, future: [] }
+    lastSaved = project
     saveState = 'Saved in this browser'
     mentionMissing(history.present)
   } catch (error) {
@@ -124,6 +150,7 @@ async function openFile() {
   if (!chosen) return
   try {
     const project = parseProject(await chosen.text())
+    await loadShapes(project.parts.map((p) => p.part))
     drop(false)
     change(project)
     say(`Opened ${chosen.name}. Undo brings back what you had.`)
@@ -145,6 +172,7 @@ function selectedPiece() {
 }
 
 function pickUp(kind: Carry['kind'], parts: PlacedPart[], lead: PlacedPart, grabbed: Vec3 | null = null) {
+  wanted = null
   carry = startCarry(kind, parts, lead, grabbed, history.present.parts, library)
   aim()
 }
@@ -156,7 +184,8 @@ function aim() {
 
 /** Lets go of the held parts, keeping them where they are or putting everything back. */
 function drop(keep: boolean) {
-  if (!carry) return
+  wanted = null
+  if (!carry) return render()
   const done = carry
   carry = null
   if (!keep) return render()
@@ -172,12 +201,20 @@ function drop(keep: boolean) {
   aim()
 }
 
-function takeNew(part: string) {
-  const id = nextId(history.present)
-  const isSame = carry?.kind === 'new' && carry.lead.part === part
+async function takeNew(part: string) {
+  const isSame = wanted === part || (carry?.kind === 'new' && carry.lead.part === part)
   carry = null
-  if (isSame) return render()
+  wanted = isSame ? null : part
   selected = new Set()
+  render()
+  if (isSame) return
+  await loadShapes([part])
+  if (wanted !== part) return // something else was picked or done meanwhile
+  if (!library.has(part)) {
+    drop(false)
+    return say("That part couldn't be loaded. Try it again.")
+  }
+  const id = nextId(history.present)
   pointer = { x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 }
   const placed: PlacedPart = { id, part, position: [0, 0, 0], rotation: NO_TURN }
   pickUp('new', [placed], placed)
@@ -359,7 +396,7 @@ window.addEventListener('keydown', (e) => {
   const up: Vec3 = [0, 1, 0]
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
   const plain: Record<string, () => void> = {
-    Escape: () => (carry ? drop(false) : ((selected = new Set()), render())),
+    Escape: () => (carry || wanted ? drop(false) : ((selected = new Set()), render())),
     Delete: remove,
     Backspace: remove,
     r: () => rotateParts(e.shiftKey),
@@ -418,24 +455,30 @@ file.addEventListener('change', openFile)
 
 for (const [name, color] of [['Original', undefined], ...Object.entries(COLORS)] as [string, string | undefined][]) {
   const swatch = document.createElement('button')
-  swatch.title = name
+  swatch.dataset.tip = name
   swatch.setAttribute('aria-label', name)
   if (color) swatch.style.background = color
-  else swatch.textContent = name
   swatch.addEventListener('click', () => paint(color))
   get('colors').append(swatch)
 }
 
 search.addEventListener('input', () => {
   const words = search.value.toLowerCase().split(/\s+/).filter(Boolean)
-  let found = 0
-  for (const item of palette.querySelectorAll('li')) {
-    const text = item.textContent!.toLowerCase() + ' ' + item.querySelector('button')!.dataset.part
-    item.hidden = !words.every((w) => text.includes(w))
-    if (!item.hidden) found++
+  // Short numbers are sizes. Only longer ones are looked for in the part number too.
+  const matches = (name: string, id: string) => words.every((w) => name.includes(w) || (w.length > 2 && id.includes(w)))
+  for (const group of palette.querySelectorAll('details')) {
+    const items = [...group.querySelectorAll('li')]
+    for (const item of items) item.hidden = !matches(item.textContent!.toLowerCase(), item.querySelector('button')!.dataset.part!)
+    const found = items.filter((item) => !item.hidden).length
+    group.querySelector('small')!.textContent = String(found)
+    group.hidden = !found
+    // Searching opens the groups with a match. Clearing it goes back to how they were.
+    group.dataset.wasOpen ??= String(group.open)
+    group.open = words.length ? true : group.dataset.wasOpen === 'true'
+    if (!words.length) delete group.dataset.wasOpen
   }
-  palette.querySelector('p')?.remove()
-  if (!found) palette.append(Object.assign(document.createElement('p'), { textContent: 'No parts match.' }))
+  get('no-match').hidden = !!palette.querySelector('details:not([hidden])')
+  palette.scrollTop = 0
 })
 
 window.addEventListener('pagehide', saveNow)
@@ -446,33 +489,37 @@ window.addEventListener('storage', (e) => {
 
 // ---- Start
 
-// shortcut: loads every part up front, load them on demand once the full library is in.
-async function loadLibrary() {
-  const read = async (path: string) => {
-    const response = await fetch(`/vex-cad/parts/${path}`)
-    if (!response.ok) throw new Error(`${path}: ${response.status}`)
-    return response.json()
-  }
-  const parts: Part[] = await Promise.all(((await read('index.json')) as string[]).map((id) => read(`${id}.json`)))
-  for (const [id, picture] of drawThumbnails(parts)) pictures.set(id, picture)
-  for (const part of parts) {
-    library.set(part.id, part)
-    const item = document.createElement('li')
-    const choose = document.createElement('button')
-    const picture = document.createElement('img')
-    choose.dataset.part = part.id
-    picture.src = pictures.get(part.id)!
-    picture.alt = ''
-    choose.append(picture, part.name)
-    choose.addEventListener('click', () => takeNew(part.id))
-    item.append(choose)
-    palette.append(item)
+/** Lists the parts by group. Only names and thumbnails: a shape is loaded when its part is first used. */
+function fillPalette(listings: PartListing[]) {
+  for (const [name, parts] of Map.groupBy(listings, (p) => p.group)) {
+    const group = document.createElement('details')
+    const heading = document.createElement('summary')
+    const list = document.createElement('ul')
+    heading.append(`${name} `, Object.assign(document.createElement('small'), { textContent: String(parts.length) }))
+    for (const part of parts) {
+      const item = document.createElement('li')
+      const choose = document.createElement('button')
+      const picture = document.createElement('img')
+      choose.dataset.part = part.id
+      choose.setAttribute('aria-pressed', 'false')
+      picture.loading = 'lazy'
+      picture.src = pictures.get(part.id)!
+      picture.alt = ''
+      choose.append(picture, part.name)
+      choose.addEventListener('click', () => takeNew(part.id))
+      item.append(choose)
+      list.append(item)
+    }
+    group.append(heading, list)
+    palette.append(group)
   }
 }
 
 try {
-  await loadLibrary()
-  restore()
+  const listings: PartListing[] = await read('index.json')
+  for (const { id } of listings) pictures.set(id, `/vex-cad/parts/${id}.png`)
+  await restore()
+  fillPalette(listings)
   render()
   view.fit(history.present.parts)
 } catch (error) {

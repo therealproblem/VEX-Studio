@@ -1,15 +1,19 @@
 import occtimportjs from 'occt-import-js'
 import { alignSockets, findConnectors, type Connector } from '../../src/core/connectors.ts'
 import type { Part } from '../../src/core/part.ts'
-import type { Mesh } from '../../src/core/shape.ts'
-import { add, anySide, times, type Vec3 } from '../../src/core/vec.ts'
+import { HALF_PITCH, type Mesh } from '../../src/core/shape.ts'
+import { add, anySide, mean, type Vec3 } from '../../src/core/vec.ts'
 
 export interface PartEntry {
   id: string
   name: string
   file: string
-  /** For wheels: what this part joins, and the shared diameter. It sits at the part's centre. */
-  wheel?: { kind: 'rim' | 'tire'; size: number }
+  /** For wheels: what this part joins, the shared diameter, and where, if that isn't the part's centre. */
+  wheel?: { kind: 'rim' | 'tire'; size: number; at?: Vec3[] }
+  /** Snap points for shapes the finder can't read. */
+  connectors?: Connector[]
+  /** Id of a part with the same snap points, for shapes the finder can't read. */
+  like?: string
 }
 
 type Body = Mesh & { colors: Vec3[] }
@@ -39,7 +43,7 @@ export function readStep(name: string, step: Uint8Array): Body[] {
 }
 
 /** Turns one STEP file into a single light mesh with its snap points. */
-export function convertStep({ id, name, wheel }: PartEntry, step: Uint8Array): Part {
+export function convertStep({ id, name, wheel, connectors: known }: PartEntry, step: Uint8Array): Part {
   const bodies = readStep(name, step)
   const whole: Mesh = { positions: [], normals: [], indices: [], faces: [] }
   const colors: Part['colors'] = []
@@ -66,11 +70,12 @@ export function convertStep({ id, name, wheel }: PartEntry, step: Uint8Array): P
   })
 
   // Per body, so that lined-up holes in touching bodies stay separate.
-  const connectors = alignSockets(bodies.flatMap((body) => findConnectors(body, whole)))
+  const connectors = known ? [...known] : alignSockets(bodies.flatMap((body) => findConnectors(body, whole)))
   if (wheel) {
     const size = add(high, low, -1)
     const dir = size.map((v) => (v === Math.min(...size) ? 1 : 0)) as Vec3
-    connectors.push({ ...wheel, at: times(add(low, high), 0.5), dir, side: anySide(dir), through: true })
+    for (const at of wheel.at ?? [mean([low, high])])
+      connectors.push({ kind: wheel.kind, size: wheel.size, at, dir, side: anySide(dir), through: true })
   }
 
   const round = (v: number) => Math.round(v * 1e4) / 1e4 + 0
@@ -88,4 +93,10 @@ export function convertStep({ id, name, wheel }: PartEntry, step: Uint8Array): P
     normals: whole.normals.map(round),
     indices: whole.indices,
   }
+}
+
+/** The snap points of `twin`, moved to fit `part`. Some twins are drawn a hole or two to the side. */
+export function connectorsLike(twin: Part, part: Part): Connector[] {
+  const shift = add(mean(part.box), mean(twin.box), -1).map((v) => Math.round(v / HALF_PITCH) * HALF_PITCH) as Vec3
+  return twin.connectors.map((c) => ({ ...c, at: add(c.at, shift) }))
 }

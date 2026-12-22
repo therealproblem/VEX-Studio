@@ -29,6 +29,8 @@ const PIN_RIDGE = 2.3
 /** From where a pin's straight side ends, just below its tip, back to the middle of the layer it fills. */
 const PIN_END_TO_LAYER = 2.264
 const SQUARE = { smallest: 3.1, largest: 3.35 }
+/** Shorter square pegs are details on panels and ratchets. */
+const SHORTEST_SHAFT = 5
 
 /** Distance to the first triangle hit from `from` along `dir`, or Infinity. */
 function firstHit(mesh: Mesh, from: Vec3, dir: Vec3): number {
@@ -171,6 +173,19 @@ function findSquares(mesh: Mesh): { hollow: boolean; axis: Vec3; side: Vec3; lin
   return squares
 }
 
+/** CAD can draw one socket as several stretches that overlap. */
+function mergeSockets(squares: ReturnType<typeof findSquares>) {
+  const merged: typeof squares = []
+  for (const s of squares.filter((s) => s.hollow).sort((a, b) => b.to - b.from - (a.to - a.from))) {
+    const overlaps = merged.some((m) => {
+      const [from, to] = dot(m.axis, s.axis) > 0 ? [s.from, s.to] : [-s.to, -s.from]
+      return Math.abs(dot(m.axis, s.axis)) > 0.9999 && distance(m.line, s.line) < 0.05 && from < m.to && to > m.from
+    })
+    if (!overlaps) merged.push(s)
+  }
+  return merged
+}
+
 function shaftLayers(squares: ReturnType<typeof findSquares>): Connector[] {
   const bars = squares.filter((s) => !s.hollow)
   const connectors: Connector[] = []
@@ -178,6 +193,7 @@ function shaftLayers(squares: ReturnType<typeof findSquares>): Connector[] {
     const first = bars.shift()!
     const same = bars.filter((b) => Math.abs(dot(b.axis, first.axis)) > 0.9999 && distance(b.line, first.line) < 0.05)
     for (const b of same) bars.splice(bars.indexOf(b), 1)
+    if ([first, ...same].every((b) => b.to - b.from < SHORTEST_SHAFT)) continue
     const ends = [first, ...same].flatMap((b) => (dot(b.axis, first.axis) > 0 ? [b.from, b.to] : [-b.to, -b.from]))
     const [from, to] = [Math.min(...ends), Math.max(...ends)]
     const layers = Math.max(1, Math.round((to - from) / HALF_PITCH))
@@ -200,8 +216,7 @@ export function findConnectors(body: Mesh, mesh: Mesh): Connector[] {
     return []
   })
   const squares = findSquares(body)
-  const sockets = squares
-    .filter((s) => s.hollow)
+  const sockets = mergeSockets(squares)
     .flatMap((s) => {
       const hole = { center: add(s.line, s.axis, (s.from + s.to) / 2), axis: s.axis, radius: 0, depth: s.to - s.from }
       // Motor rotors are drawn at a random angle but turn freely, so treat a tilted socket as straight.

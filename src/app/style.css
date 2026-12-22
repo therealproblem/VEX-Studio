@@ -38,26 +38,50 @@ h1 {
   margin: 0;
   font-size: 1rem;
 }
-h1 small {
-  color: var(--quiet);
-  font-weight: 400;
-}
 #message {
   color: var(--ink);
   font-weight: 600;
 }
 [role='toolbar'] {
   display: flex;
+  align-items: center;
   gap: 0.25rem;
 }
 button {
-  padding: 0.35rem 0.65rem;
+  padding: 0.35rem;
   color: inherit;
   font: inherit;
   background: #fff;
   border: 1px solid var(--line);
   border-radius: 6px;
   cursor: pointer;
+}
+button svg {
+  display: block;
+  width: 1.25rem;
+  height: 1.25rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+[data-tip] {
+  position: relative;
+}
+[data-tip]:is(:hover, :focus-visible)::after {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 1;
+  padding: 0.2rem 0.5rem;
+  color: #fff;
+  font-size: 0.75rem;
+  white-space: nowrap;
+  background: var(--ink);
+  border-radius: 4px;
+  content: attr(data-tip);
+  pointer-events: none;
 }
 button:hover:enabled {
   background: #eef1f5;
@@ -93,12 +117,11 @@ button[aria-current='true']:hover:enabled {
   border-radius: 50%;
 }
 #colors button:first-child {
-  width: auto;
-  padding: 0 0.6rem;
-  border-radius: 1rem;
+  background: linear-gradient(135deg, #fff 46%, #d22630 46% 54%, #fff 54%);
 }
 #colors button:disabled {
-  opacity: 0.35;
+  /* Not opacity, which would fade the tooltip too. */
+  box-shadow: inset 0 0 0 1rem #ffffffa6;
 }
 aside {
   display: flex;
@@ -136,8 +159,27 @@ aside {
   flex: none;
   width: 48px;
   height: 48px;
-  background: #f4f5f7;
+  background: #dfe3e9;
   border-radius: 4px;
+}
+#palette ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+#palette summary {
+  position: sticky;
+  top: 0;
+  padding: 0.45rem 0.25rem;
+  font-weight: 600;
+  background: #fff;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+#palette summary small {
+  float: right;
+  color: var(--quiet);
+  font-weight: 400;
 }
 #palette p,
 #problems {
