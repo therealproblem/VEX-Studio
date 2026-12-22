@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { BRAIN, CABLE, cablesAddedIn, isCableShape, layCables, openPorts } from './cables.ts'
+import { addLengths, asParts, BRAIN, CABLE, cablesAddedIn, fitCables, isCableShape, layCables, openPorts } from './cables.ts'
 import type { Part } from './part.ts'
 import { EMPTY, nextId, parseProject, removeParts, type Cable, type PlacedPart, type Project, type Step } from './project.ts'
 import { distance, turn, type Vec3 } from './vec.ts'
@@ -89,4 +89,32 @@ test('a cable is plugged in once both of its ends are there', () => {
   expect(ids([{ piece: 0, parts: [2] }, { piece: 0, parts: [1] }, { piece: 0, parts: [3] }])).toEqual([[], [4], [5]])
   // Piece 1 already has cable 4 when it is joined on.
   expect(ids([{ piece: 0, parts: [3] }, { piece: 1, parts: [1, 2] }, { piece: 0, parts: [], joins: 1 }])).toEqual([[], [4], [5]])
+})
+
+test('the shortest length that reaches is used, unless another one is picked', () => {
+  const at = (x: number) => [parts[0], place(2, MOTOR, [x, 41.45, 200])]
+  const fit = (x: number, c = cable(4, 5, 2)) => fitCables([c], at(x), library()).get(4)!
+  const near = fit(100)
+  expect(near.needs).toBeGreaterThan(distance([35, 7, 24], [84, 0, 200]))
+  expect(near.size).toBe([200, 300, 400, 600].find((size) => size >= near.needs!))
+  expect(fit(300).size).toBeGreaterThan(near.size!)
+  expect(fit(900).size).toBeNull()
+  expect(fit(900).needs).toBeGreaterThan(600)
+  expect(fit(100, { ...cable(4, 5, 2), size: 600 })).toEqual({ needs: near.needs, size: 600 })
+  expect(fitCables([cable(4, 5, 9)], at(100), library()).size).toBe(0)
+  expect(fitCables([], [], library()).size).toBe(0) // an empty project
+})
+
+test('lists name a cable by its length', () => {
+  const [shapes, pictures] = [library(), new Map([[CABLE, 'picture']])]
+  addLengths(shapes, pictures)
+  const listed = asParts(project.cables!, new Map([[4, { needs: 250, size: 300 }], [5, { needs: 700, size: null }]]))
+  expect(listed.map((p) => shapes.get(p.part)!.name)).toEqual([`300 mm ${CABLE}`, CABLE])
+  expect(pictures.get(listed[0].part)).toBe('picture')
+})
+
+test('a picked length is saved, and one that VEX does not sell is refused', () => {
+  const sized = (size: unknown) => JSON.stringify({ ...project, cables: [{ ...cable(4, 0, 2), size }] })
+  expect(parseProject(sized(400)).cables).toEqual([{ ...cable(4, 0, 2), size: 400 }])
+  for (const size of [250, '300', null, 0]) expect(() => parseProject(sized(size)), String(size)).toThrow('cables')
 })

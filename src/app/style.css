@@ -74,6 +74,14 @@ button,
   border-radius: 6px;
   cursor: pointer;
 }
+#length {
+  padding: 0.35rem;
+  color: inherit;
+  font: inherit;
+  background: var(--page);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
 button svg,
 #style-button svg {
   display: block;

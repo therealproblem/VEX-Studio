@@ -89,21 +89,24 @@ test('cables are plugged in with the mouse, follow their parts and can be unplug
   expect(errors).toEqual([])
 })
 
+/** Clicks around between two ports until a cable is under the pointer. */
+async function pickCable(page: Page, [part, port]: [number, number], [otherPart, otherPort]: [number, number]) {
+  const box = (await page.locator('#view').boundingBox())!
+  const [a, b] = await page.evaluate((ports) => ports.map(([p, q]) => (window as any).studio.locatePort(p, q)), [[part, port], [otherPart, otherPort]])
+  for (const t of [0.5, 0.4, 0.6, 0.3, 0.7])
+    for (let off = -40; off <= 60; off += 5) {
+      const spot = { x: box.x + a.x + (b.x - a.x) * t, y: box.y + a.y + (b.y - a.y) * t + off }
+      await page.mouse.click(spot.x, spot.y)
+      if ((await page.locator('#hint').textContent())!.includes('unplug')) return spot
+    }
+  throw new Error('No cable found')
+}
+
 test('a cable can be picked and unplugged on its own, and dragging it moves nothing', async ({ page }) => {
   const cables: Project['cables'] = [{ id: 9, ends: [{ part: BRAIN, port: 5 }, { part: MOTOR, port: 0 }] }]
   const studio = await open(page, { ...robot, cables })
-  // Look for a spot where the cable is what's under the pointer.
-  const box = (await page.locator('#view').boundingBox())!
-  const [a, b] = await page.evaluate(([p, q]) => [(window as any).studio.locatePort(p, 5), (window as any).studio.locatePort(q, 0)], [BRAIN, MOTOR])
-  const hint = page.locator('#hint')
-  let spot = { x: 0, y: 0 }
-  search: for (const t of [0.5, 0.4, 0.6, 0.3, 0.7])
-    for (let off = -40; off <= 60; off += 5) {
-      spot = { x: box.x + a.x + (b.x - a.x) * t, y: box.y + a.y + (b.y - a.y) * t + off }
-      await page.mouse.click(spot.x, spot.y)
-      if ((await hint.textContent())!.includes('unplug')) break search
-    }
-  await expect(hint).toContainText('Press Delete to unplug this cable')
+  const spot = await pickCable(page, [BRAIN, 5], [MOTOR, 0])
+  await expect(page.locator('#hint')).toContainText('Press Delete to unplug this cable')
   await expect(button(page, 'Rotate')).toBeDisabled()
   await studio.press('r', 'e')
   await page.mouse.move(spot.x, spot.y)
@@ -122,15 +125,15 @@ test('steps and the manual say when to plug a cable in', async ({ page }, info) 
   page.on('pageerror', (e) => errors.push(e.message))
   const cables: Project['cables'] = [
     { id: 9, ends: [{ part: BRAIN, port: 5 }, { part: MOTOR, port: 0 }] },
-    { id: 10, ends: [{ part: COLOR, port: 0 }, { part: BRAIN, port: 0 }] },
+    { id: 10, ends: [{ part: COLOR, port: 0 }, { part: BRAIN, port: 0 }], size: 300 },
   ]
   const steps = [{ piece: 0, parts: [BRAIN] }, { piece: 0, parts: [MOTOR] }, { piece: 0, parts: [COLOR, BUMPER] }]
   await open(page, { ...robot, cables, steps })
   await button(page, 'Steps').click()
   const rows = page.locator('#steps button')
   await expect(rows.nth(1)).toHaveText('Step 11 × Robot Brain')
-  await expect(rows.nth(2)).toHaveText('Step 21 × Smart Motor, 1 × Smart Cable')
-  await expect(rows.nth(3)).toHaveText('Step 31 × Color Sensor, 1 × Bumper Switch, 1 × Smart Cable')
+  await expect(rows.nth(2)).toHaveText('Step 21 × Smart Motor, 1 × 200 mm Smart Cable')
+  await expect(rows.nth(3)).toHaveText('Step 31 × Color Sensor, 1 × Bumper Switch, 1 × 300 mm Smart Cable')
   await rows.nth(3).click()
   await page.screenshot({ path: info.outputPath('step.png') })
   await page.getByLabel('Split apart').fill('1000')
@@ -138,9 +141,41 @@ test('steps and the manual say when to plug a cable in', async ({ page }, info) 
 
   await button(page, 'Manual').click()
   await expect(page.locator('#manual-note')).toContainText('4 pages.', { timeout: 30_000 })
-  await expect(page.locator('.page').nth(1).locator('.needed')).toContainText('1 ×Smart Cable')
+  await expect(page.locator('.page').nth(1).locator('.needed')).toContainText('1 ×200 mm Smart Cable')
   await expect(page.locator('.page.all')).toContainText('All parts (6)')
-  await expect(page.locator('.page.all')).toContainText('2 ×Smart Cable')
+  await expect(page.locator('.page.all')).toContainText('1 ×200 mm Smart Cable')
+  await expect(page.locator('.page.all')).toContainText('1 ×300 mm Smart Cable')
+  await page.locator('.page.all').screenshot({ path: info.outputPath('list.png') })
   await page.locator('.page').nth(2).screenshot({ path: info.outputPath('page.png') })
   expect(errors).toEqual([])
+})
+
+test('a cable gets the length that reaches, and another one can be picked', async ({ page }, info) => {
+  const cables: Project['cables'] = [{ id: 9, ends: [{ part: BRAIN, port: 5 }, { part: MOTOR, port: 0 }] }]
+  const studio = await open(page, { ...robot, cables })
+  const length = page.getByLabel('Cable length')
+  await expect(length).toBeHidden()
+  const before = await page.locator('#view').boundingBox()
+  await pickCable(page, [BRAIN, 5], [MOTOR, 0])
+  await expect(length.locator('option')).toHaveText(['Automatic: 200 mm', '200 mm', '300 mm', '400 mm', '600 mm'])
+  await expect(page.locator('#hint')).toContainText(/This cable must be at least \d+ mm long/)
+  expect(await page.locator('#view').boundingBox()).toEqual(before)
+  await page.screenshot({ path: info.outputPath('length.png') })
+  await length.selectOption('400 mm')
+  expect((await studio.project()).cables).toEqual([{ ...cables[0], size: 400 }])
+  await button(page, 'Steps').click()
+  await expect(page.locator('#steps')).toContainText('1 × 400 mm Smart Cable')
+  await button(page, 'Build').click()
+  await studio.press('ControlOrMeta+z')
+  expect((await studio.project()).cables).toEqual(cables)
+})
+
+test('a cable that no length fits is pointed out', async ({ page }) => {
+  const cables: Project['cables'] = [{ id: 9, ends: [{ part: BRAIN, port: 5 }, { part: MOTOR, port: 0 }] }]
+  const parts = robot.parts.map((p) => (p.id === MOTOR ? { ...p, position: [900, 50.35, 63.5] as PlacedPart['position'] } : p))
+  await open(page, { ...robot, parts, cables })
+  await button(page, 'Steps').click()
+  await expect(page.locator('#problems')).toContainText(/The cable to Smart Motor must be about \d+ mm long, but the longest is 600 mm/)
+  await button(page, 'Manual').click()
+  await expect(page.locator('#manual-note')).toContainText('the longest is 600 mm', { timeout: 30_000 })
 })

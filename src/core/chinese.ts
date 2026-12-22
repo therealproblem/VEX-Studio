@@ -90,6 +90,15 @@ export const CHINESE = {
   'No free ports. Add a Robot Brain and a motor or sensor first. Esc stop.': '没有空闲端口。请先添加主控器和电机或传感器。Esc 停止。',
   'Nothing to connect it to. A cable goes between the Robot Brain and a motor or sensor. Esc stop.': '没有可连接的端口。电缆用于连接主控器与电机或传感器。Esc 停止。',
   'Press Delete to unplug this cable.': '按 Delete 可拔下这根电缆。',
+  'This cable must be at least {0} mm long.': '这根电缆至少需要 {0} 毫米长。',
+  'The cable to {0} must be about {1} mm long, but the longest is {2} mm.': '连接{0}的电缆约需 {1} 毫米长，但最长的只有 {2} 毫米。',
+  'The {2} mm cable to {0} is too short. It must be about {1} mm long.': '连接{0}的 {2} 毫米电缆太短，约需 {1} 毫米。',
+  "The cable to {0} can't get there without going through a part. Move something, or pick the cable's length yourself.":
+    '连接{0}的电缆无法绕开零件。请移动零件，或自行选择电缆长度。',
+  'Cable length': '电缆长度',
+  'Automatic length': '自动长度',
+  'Automatic: {0} mm': '自动：{0} 毫米',
+  '{0} mm': '{0} 毫米',
   'Click to place. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.': '点击放置。R 旋转，T 前后翻转，Y 左右翻转，Tab 换下一个孔，Esc 停止。',
   'Pick a step, or use the arrow keys. Drag to look around, scroll to zoom. Esc goes back to building.':
     '选择一个步骤，或使用方向键。拖动转动视角，滚动缩放。按 Esc 返回搭建。',

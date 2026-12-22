@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import type { Part } from './part.ts'
 import type { PlacedPart } from './project.ts'
-import { createRouter, tightest } from './route.ts'
+import { createRouter, goThrough, tightest } from './route.ts'
 import { distance, type Vec3 } from './vec.ts'
 
 /** A closed box, standing on the floor. */
@@ -44,4 +44,11 @@ test('still finds an end when there is no clear way', () => {
   const way = router.find([0, 40, 0], [1, 0, 0], [100, 40, 0], [-1, 0, 0])
   expect([way[0], way.at(-1)]).toEqual([[0, 40, 0], [100, 40, 0]])
   expect(way.flat().every(Number.isFinite)).toBe(true)
+})
+
+test('tells a cord that goes through a part from one that goes around', () => {
+  const wall = [place(1, 'wall')]
+  const [a, b]: Vec3[] = [[-50, 40, 0], [50, 40, 0]]
+  const around = createRouter(wall, library).find(a, [1, 0, 0], b, [-1, 0, 0])
+  expect(goThrough([[a, b], around, [a, [-10, 40, 0]]], wall, library)).toEqual([true, false, false])
 })

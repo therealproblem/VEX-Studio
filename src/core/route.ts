@@ -78,6 +78,40 @@ function surfaceOf(shape: Part): Vec3[] {
   return found
 }
 
+/** A cord this close to a surface goes through it. The routes that go around keep twice as far away. */
+const THROUGH = 2
+
+/** Whether each cord goes through a part somewhere. */
+export function goThrough(cords: Vec3[][], parts: PlacedPart[], library: Map<string, Part>): boolean[] {
+  const cellOf = (p: Vec3) => p.map((n) => Math.round(n / THROUGH))
+  /** Points of the cords, a millimetre or so apart, listed in every cell that touches theirs. */
+  const cells = new Map<string, { cord: number; at: Vec3 }[]>()
+  cords.forEach((points, cord) =>
+    points.slice(1).forEach((to, i) => {
+      const count = Math.ceil(distance(points[i], to))
+      for (let k = 0; k < count; k++) {
+        const at = add(times(points[i], 1 - k / count), to, k / count)
+        const [x, y, z] = cellOf(at)
+        for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) for (const dz of [-1, 0, 1]) {
+          const key = [x + dx, y + dy, z + dz].join()
+          const near = cells.get(key)
+          if (near) near.push({ cord, at })
+          else cells.set(key, [{ cord, at }])
+        }
+      }
+    }),
+  )
+  const found = cords.map(() => false)
+  for (const p of parts) {
+    const shape = library.get(p.part)
+    for (const own of shape ? surfaceOf(shape) : []) {
+      const point = add(p.position, rotate(p.rotation, own))
+      for (const { cord, at } of cells.get(cellOf(point).join()) ?? []) if (distance(point, at) < THROUGH) found[cord] = true
+    }
+  }
+  return found
+}
+
 export function createRouter(parts: PlacedPart[], library: Map<string, Part>): Router {
   const solid = parts.flatMap((p) => {
     const shape = library.get(p.part)

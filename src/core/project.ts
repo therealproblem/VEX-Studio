@@ -1,4 +1,4 @@
-import { portsOf } from './cables.ts'
+import { LENGTHS, portsOf } from './cables.ts'
 import { areSound, dropFromSteps } from './edit-steps.ts'
 import { t } from './language.ts'
 import { distance, type Quat, type Vec3 } from './vec.ts'
@@ -45,6 +45,8 @@ export interface Cable {
   /** Never the same as a part's id. */
   id: number
   ends: [PortRef, PortRef]
+  /** The length in millimetres. Left out while the app picks it. */
+  size?: number
 }
 
 export interface Project {
@@ -118,7 +120,7 @@ export function parseProject(text: string): Project {
     const taken = new Set<string>()
     const all = new Set(ids)
     project.cables = data.cables.map((c: any): Cable => {
-      if (!Number.isSafeInteger(c?.id) || c.id <= 0 || all.has(c.id) || !Array.isArray(c.ends) || c.ends.length !== 2) throw broken
+      if (!Number.isSafeInteger(c?.id) || c.id <= 0 || all.has(c.id) || !Array.isArray(c.ends) || c.ends.length !== 2 || (c.size !== undefined && !LENGTHS.includes(c.size))) throw broken
       all.add(c.id)
       const ends = c.ends.map((end: any): PortRef => {
         const key = `${end?.part} ${end?.port}`
@@ -126,7 +128,7 @@ export function parseProject(text: string): Project {
         taken.add(key)
         return { part: end.part, port: end.port }
       })
-      return { id: c.id, ends }
+      return { id: c.id, ends, ...(c.size && { size: c.size }) }
     })
   }
   if (data.steps === undefined) return project

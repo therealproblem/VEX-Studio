@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
 import { spanAlong } from '../../src/core/blocking.ts'
-import { CABLE, layCables } from '../../src/core/cables.ts'
+import { CABLE, fitCables, layCables } from '../../src/core/cables.ts'
 import type { Part } from '../../src/core/part.ts'
 import { parseProject, type Cable, type PlacedPart } from '../../src/core/project.ts'
 import { tightest } from '../../src/core/route.ts'
@@ -81,6 +81,8 @@ describe.skipIf(!existsSync(`${folder}/index.json`))('cables around real parts',
       expect(tightest(cord.slice(1, -1))).toBeGreaterThan(9)
       expect(lengthOf(cord)).toBeLessThan(2 * distance(cord[0], cord.at(-1)!) + 60)
     })
+    const fits = [...fitCables(cables, parts, library).values()]
+    expect(fits.map((f) => f.size)).toEqual([300, 300, 300, 200])
     expect(cords).toHaveLength(4)
   })
 })

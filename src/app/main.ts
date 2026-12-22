@@ -1,4 +1,4 @@
-import { CABLE, layCables, openPorts, samePort } from '../core/cables.ts'
+import { addLengths, CABLE, fitCables, layCables, LENGTHS, openPorts, samePort } from '../core/cables.ts'
 import { isWords, language, partName, searchWords, setLanguage, t, type Language } from '../core/language.ts'
 import type { Part, PartListing } from '../core/part.ts'
 import { commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo, type Camera, type History, type PlacedPart, type PortRef, type Project } from '../core/project.ts'
@@ -11,6 +11,7 @@ import { createManual } from './manual.ts'
 import { createPlanner } from './planner.ts'
 import { createStepsPanel } from './steps-panel.ts'
 import { createView } from './view.ts'
+import { cableTrouble } from './words.ts'
 
 const STORE = 'vex-studio.project'
 const LANGUAGE_STORE = 'vex-studio.language'
@@ -23,6 +24,7 @@ const palette = get('palette')
 const search = get<HTMLInputElement>('search')
 const file = get<HTMLInputElement>('file')
 const stylePicker = get<HTMLSelectElement>('style')
+const lengthPicker = get<HTMLSelectElement>('length')
 const button = (id: string) => get<HTMLButtonElement>(id)
 
 /** Shapes loaded so far. */
@@ -93,6 +95,7 @@ function render() {
   button('delete').disabled = !selected.size && !carry
   for (const id of ['rotate', 'tip', 'roll', 'color']) button(id).disabled = nothing
   if (nothing) get('colors').hidePopover()
+  const cableHint = showLength()
   const taken = wanted ?? (wiring ? CABLE : carry?.kind === 'new' ? carry.lead.part : null)
   palette.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false')
   if (taken) palette.querySelector(`[data-part="${taken}"]`)!.setAttribute('aria-pressed', 'true')
@@ -110,8 +113,27 @@ function render() {
     : !nothing
       ? t('Drag to move. Shift-drag splits it: what you pull away from stays. Arrow keys nudge, E and Q raise and lower, R rotate, T tip over, Y roll sideways.')
       : selected.size
-        ? t('Press Delete to unplug this cable.')
+        ? cableHint
         : t('Pick a part on the left. Drag empty space to look around, scroll to zoom.')
+}
+
+/** Offers the lengths for the picked cable. Returns what there is to say about it. */
+function showLength(): string {
+  const cable = pickedCable()
+  lengthPicker.hidden = !cable
+  const unplug = t('Press Delete to unplug this cable.')
+  if (!cable) return unplug
+  const { parts } = history.present
+  const cables = history.present.cables!
+  const fits = fitCables(cables, parts, library)
+  const best = fitCables(cables.map(({ size: _, ...c }) => c), parts, library).get(cable.id)?.size
+  lengthPicker.replaceChildren(
+    new Option(best ? t('Automatic: {0} mm', best) : t('Automatic length'), ''),
+    ...LENGTHS.map((size) => new Option(t('{0} mm', size), String(size))),
+  )
+  lengthPicker.value = String(cable.size ?? '')
+  const needs = fits.get(cable.id)?.needs
+  return `${cableTrouble(cable, history.present, fits, library) || (needs ? t('This cable must be at least {0} mm long.', needs) : '')} ${unplug}`.trim()
 }
 
 // ---- Saving
@@ -166,6 +188,7 @@ async function loadShapes(parts: string[]) {
       ),
     ),
   )
+  if (needed.includes(CABLE)) addLengths(library, pictures)
 }
 
 /** The kinds of parts a project needs the shapes of. */
@@ -225,6 +248,8 @@ async function openFile() {
 
 // ---- Editing
 
+/** The cable that is picked, if nothing else is. */
+const pickedCable = () => (selected.size === 1 && !carry && !wiring ? history.present.cables?.find((c) => selected.has(c.id)) : undefined)
 const selectedParts = () => history.present.parts.filter((p) => selected.has(p.id))
 
 /** The selected parts and everything joined to them. Moving and turning work on this, so joints never come apart by accident. */
@@ -609,6 +634,12 @@ stylePicker.addEventListener('change', () => {
   if (mode === 'steps') steps.render()
   if (mode === 'manual') manual.open(history.present)
   render()
+})
+lengthPicker.addEventListener('change', () => {
+  const picked = pickedCable()!
+  const { size: _, ...cable } = picked
+  const next = lengthPicker.value ? { ...cable, size: Number(lengthPicker.value) } : cable
+  change({ ...history.present, cables: history.present.cables!.map((c) => (c === picked ? next : c)) })
 })
 
 for (const [name, color] of Object.entries(COLORS)) {

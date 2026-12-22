@@ -1,4 +1,4 @@
-import { asParts, cablesAddedIn, cablesWithin, layCables } from '../core/cables.ts'
+import { asParts, cablesAddedIn, cablesWithin, fitCables, layCables } from '../core/cables.ts'
 import { mergeStep, moveStep, splitStep } from '../core/edit-steps.ts'
 import { guideLines, movedBy } from '../core/explode.ts'
 import { language, partName, t } from '../core/language.ts'
@@ -10,7 +10,7 @@ import { add } from '../core/vec.ts'
 import type { Planner } from './planner.ts'
 import type { StepsAnswer } from './steps.worker.ts'
 import type { View } from './view.ts'
-import { brokenSteps, describe, titleOf } from './words.ts'
+import { brokenSteps, cableTrouble, describe, titleOf } from './words.ts'
 
 /**
  * The list of build steps, the split-apart slider and the step editor. Edits go through `save`, which stores the steps
@@ -53,6 +53,7 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
     const placed = standing(ids)
     return slider.valueAsNumber ? placed : [...placed, ...layCables(project?.cables, placed, project!.parts, library)]
   }
+  const cableFits = () => fitCables(project?.cables, project?.parts ?? [], library)
   const idsNow = () => (chosen === null ? new Set(parts.keys()) : builtBy(steps, chosen))
 
   // ---- Drawing the current state
@@ -84,6 +85,7 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
     while (list.children.length > count) list.lastElementChild!.remove()
     while (list.children.length < count) addRow(list.children.length)
     const { blocked, floating } = answer?.plan ?? {}
+    const fits = cableFits()
     for (const [row, item] of [...list.children].entries()) {
       const at = row - 1
       const now = steps[at]
@@ -91,7 +93,7 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
       item.querySelector('button')!.setAttribute('aria-current', String(at === (chosen ?? -1)))
       title.textContent = now ? titleOf(now, at) : t('Whole robot')
       const count = parts.size === 1 ? t('1 part') : t('{0} parts', parts.size)
-      const list = now ? describe([...partsOf(now.parts), ...asParts(cablesAddedIn(steps, at, project?.cables))], library) : count
+      const list = now ? describe([...partsOf(now.parts), ...asParts(cablesAddedIn(steps, at, project?.cables), fits)], library) : count
       detail.textContent = now?.joins === undefined ? list : [t('Join piece {0} on', now.joins), list].filter(Boolean).join(t(', '))
       picture.hidden = !now?.parts.length
       if (now?.parts.length) (picture as HTMLImageElement).src = pictures.get(parts.get(now.parts[0])!.part)!
@@ -140,6 +142,7 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
     notice.textContent = [
       stuck.length && t("These parts hold each other in place, so I can't tell how they go together: {0}. They are outlined. Check whether they overlap.", describe(partsOf(stuck), library)),
       brokenSteps(answer.plan),
+      ...(project!.cables ?? []).map((c) => cableTrouble(c, project!, cableFits(), library)),
       loose.length && t('Not joined to the rest: {0}.', describe(partsOf(loose), library)),
     ]
       .filter(Boolean)

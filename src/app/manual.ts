@@ -1,11 +1,11 @@
-import { asParts, cablesAddedIn, cablesWithin, layCables } from '../core/cables.ts'
+import { asParts, cablesAddedIn, cablesWithin, fitCables, layCables } from '../core/cables.ts'
 import { isWords, language, partName, t } from '../core/language.ts'
 import type { Part } from '../core/part.ts'
 import { alike, type PlacedPart, type Project } from '../core/project.ts'
 import { addedIn, builtBy } from '../core/steps.ts'
 import type { Planner } from './planner.ts'
 import type { View } from './view.ts'
-import { brokenSteps, titleOf } from './words.ts'
+import { brokenSteps, cableTrouble, titleOf } from './words.ts'
 
 /** Sharp enough for print: about 200 dots per inch on A4. */
 const PICTURE = { width: 1600, height: 1300 }
@@ -59,6 +59,7 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
     note.textContent = t('Drawing the pages…')
     const answer = await plan(next)
     const { steps } = answer.plan
+    const fits = fitCables(next.cables, next.parts, library)
     const numberOf = (page: number) => element('span', '', t('{0} of {1}', page, steps.length + 1))
     for (const [i, step] of steps.entries()) {
       if (!isWanted()) return
@@ -72,13 +73,13 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
       const picture = Object.assign(new Image(), { src: url, alt: t('The robot after step {0}, with the new parts outlined', i + 1) })
       const needed = [
         ...(step.joins === undefined ? [] : [element('p', 'needed', t('Join piece {0} on.', step.joins))]),
-        ...(step.joins === undefined || plugIn.length ? [partsList([...step.parts.map((id) => parts.get(id)!), ...asParts(plugIn)], false)] : []),
+        ...(step.joins === undefined || plugIn.length ? [partsList([...step.parts.map((id) => parts.get(id)!), ...asParts(plugIn, fits)], false)] : []),
       ]
       const foot = element('p', 'foot', numberOf(i + 1))
       await addPage(element('section', 'page', element('h2', '', titleOf(step, i)), ...needed, element('div', 'shot', picture), foot))
     }
     if (!isWanted()) return
-    const all = [...parts.values(), ...asParts(cablesWithin(next.cables, new Set(parts.keys())))].sort((a, b) => partName(library.get(a.part)!).localeCompare(partName(library.get(b.part)!), language, { numeric: true }))
+    const all = [...parts.values(), ...asParts(cablesWithin(next.cables, new Set(parts.keys())), fits)].sort((a, b) => partName(library.get(a.part)!).localeCompare(partName(library.get(b.part)!), language, { numeric: true }))
     const title = element('h2', '', t('All parts ({0})', all.length))
     await addPage(element('section', 'page all', title, partsList(all, true), element('p', 'foot', element('span', '', t('Unofficial. Not made or approved by VEX Robotics.')), numberOf(steps.length + 1))))
     if (!isWanted()) return
@@ -89,6 +90,7 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
     note.textContent = [
       t('{0} pages.', steps.length + 1),
       brokenSteps(answer.plan) || (stuck.length && t("Some parts overlap, so step 1 can't be right.")),
+      ...(next.cables ?? []).map((c) => cableTrouble(c, next, fits, library)),
       missing && t('{0} parts are missing from your library, so they are left out.', missing),
     ]
       .filter(Boolean)

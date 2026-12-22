@@ -1,12 +1,15 @@
 import type { Part } from './part.ts'
 import type { Cable, PlacedPart, PortRef, Pose, Step } from './project.ts'
-import { createRouter, TIGHTEST, tightest, type Router } from './route.ts'
+import { createRouter, goThrough, TIGHTEST, tightest, type Router } from './route.ts'
 import { addedIn, builtBy } from './steps.ts'
 import { add, cross, dot, distance, flatten, length, NO_TURN, rotate, times, turn, unit, type Vec3 } from './vec.ts'
 
 /** VEX's model of a cable. Its plugs are used as they are, but its cord is stiff, so that is drawn anew for each cable. */
 export const CABLE = '228-2780'
 export const BRAIN = '228-2540'
+/** The lengths VEX sells, in millimetres, by part number. */
+const SIZES = new Map([[200, '228-2780-001'], [300, '228-2780-002'], [400, '228-2780-003'], [600, '228-2780-004']])
+export const LENGTHS = [...SIZES.keys()]
 
 /** A socket for a plug. `at` is the middle of its back wall, on the side with the contacts. */
 export interface Port {
@@ -177,11 +180,18 @@ function portsFor({ ends }: Cable, parts: Map<number, PlacedPart>, library: Map<
   return ports.length === 2 ? (ports as [Port, Port]) : null
 }
 
+interface Route {
+  key: string
+  route: Vec3[]
+  /** Whether it goes through a part, once that has been looked at. */
+  isBlocked?: boolean
+}
+
 /** The routes last worked out for a model. Cables are laid in order, so one that changes only affects those after it. */
-const laid = new WeakMap<PlacedPart[], { router: Router; routes: { key: string; route: Vec3[] }[] }>()
+const laid = new WeakMap<PlacedPart[], { router: Router; routes: Route[] }>()
 
 /** The route of each cable that has both ends in the finished model, by where its ends are. */
-function routesIn(model: PlacedPart[], cables: Cable[], library: Map<string, Part>): Map<string, Vec3[]> {
+function routesIn(model: PlacedPart[], cables: Cable[], library: Map<string, Part>): Map<string, Route> {
   const byId = new Map(model.map((p) => [p.id, p]))
   const wanted = cables.flatMap((c) => {
     const ports = portsFor(c, byId, library)
@@ -196,7 +206,7 @@ function routesIn(model: PlacedPart[], cables: Cable[], library: Map<string, Par
     for (const { route } of known.routes) known.router.lay(route)
   }
   for (const { key, ports } of wanted.slice(known.routes.length)) known.routes.push({ key, route: routeOf(ports, known.router) })
-  return new Map(known.routes.map(({ key, route }) => [key, route]))
+  return new Map(known.routes.map((r) => [r.key, r]))
 }
 
 /**
@@ -212,7 +222,7 @@ export function layCables(cables: Cable[] = [], parts: PlacedPart[], model: Plac
   return cables.flatMap((c) => {
     const ports = portsFor(c, byId, library)
     if (!ports) return []
-    const route = routes.get(JSON.stringify(ports)) ?? curveOf(ports)
+    const route = routes.get(JSON.stringify(ports))?.route ?? curveOf(ports)
     const key = `${PREFIX}${c.id} ${JSON.stringify([ports, route.map((p) => p.map(Math.round))])}`
     if (!library.has(key)) library.set(key, shapeOf(key, cable, ports, route))
     return [{ id: c.id, part: key, position: [0, 0, 0], rotation: NO_TURN }]
@@ -232,10 +242,56 @@ function shapeOf(id: string, cable: Part, ends: [Port, Port], route: Vec3[]): Pa
   return { ...shape, id, name: cable.name, box: [low, high], connectors: [] }
 }
 
+// ---- Lengths
+
+/** A real cable is never laid quite as neatly. */
+const SLACK = 1.05
+
+export interface Fit {
+  /** How long the cable must be, or null if it can't get there without going through a part. */
+  needs: number | null
+  /** The length to use: the one the user picked, or else the shortest that reaches. Null if there is none. */
+  size: number | null
+}
+
+/** How long each cable must be in the finished model. Cables with an end missing are left out. */
+export function fitCables(cables: Cable[] = [], model: PlacedPart[], library: Map<string, Part>): Map<number, Fit> {
+  if (!cables.length) return new Map()
+  const byId = new Map(model.map((p) => [p.id, p]))
+  const routes = routesIn(model, cables, library)
+  const unseen = [...routes.values()].filter((r) => r.isBlocked === undefined)
+  if (unseen.length) {
+    const free = unseen.map(({ route }) => route.filter((p) => distance(p, route[0]) > AT_PLUG && distance(p, route.at(-1)!) > AT_PLUG))
+    goThrough(free, model, library).forEach((isBlocked, i) => (unseen[i].isBlocked = isBlocked))
+  }
+  return new Map(
+    cables.flatMap((c) => {
+      const ports = portsFor(c, byId, library)
+      if (!ports) return []
+      const { route, isBlocked } = routes.get(JSON.stringify(ports))!
+      // From the tip of one plug to the tip of the other. Sellers don't say whether the plugs count, and this way it reaches either way.
+      const span = route.slice(1).reduce((sum, p, i) => sum + distance(p, route[i]), 2 * CORD.exit)
+      const needs = isBlocked ? null : Math.ceil(span * SLACK)
+      return [[c.id, { needs, size: c.size ?? (needs === null ? null : (LENGTHS.find((size) => size >= needs) ?? null)) }]]
+    }),
+  )
+}
+
+/** Adds a part to the library for each length, to name in lists. */
+export function addLengths(library: Map<string, Part>, pictures: Map<string, string>) {
+  const cable = library.get(CABLE)
+  if (!cable) return
+  for (const [size, id] of SIZES) {
+    library.set(id, { ...cable, id, name: `${size} mm ${cable.name}` })
+    pictures.set(id, pictures.get(CABLE)!)
+  }
+}
+
 // ---- Lists and steps
 
-/** Cables as parts to count in a list. */
-export const asParts = (cables: Cable[]): PlacedPart[] => cables.map(({ id }) => ({ id, part: CABLE, position: [0, 0, 0], rotation: NO_TURN }))
+/** Cables as parts to count in a list. One without a length that fits is just a cable. */
+export const asParts = (cables: Cable[], fits: Map<number, Fit>): PlacedPart[] =>
+  cables.map(({ id }) => ({ id, part: SIZES.get(fits.get(id)?.size ?? 0) ?? CABLE, position: [0, 0, 0], rotation: NO_TURN }))
 
 /** Cables with both ends among these parts. */
 export const cablesWithin = (cables: Cable[] = [], ids: Set<number>) => cables.filter((c) => c.ends.every((end) => ids.has(end.part)))
