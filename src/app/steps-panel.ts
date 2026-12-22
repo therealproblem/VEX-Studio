@@ -7,7 +7,6 @@ import type { PlacedPart, Project, Step } from '../core/project.ts'
 import { findJoints, type Joint } from '../core/snap.ts'
 import { addedIn, builtBy } from '../core/steps.ts'
 import { add } from '../core/vec.ts'
-import type { Style } from './drawing.ts'
 import type { Planner } from './planner.ts'
 import type { StepsAnswer } from './steps.worker.ts'
 import type { View } from './view.ts'
@@ -20,7 +19,6 @@ import { brokenSteps, describe, titleOf } from './words.ts'
 export function createStepsPanel(view: View, library: Map<string, Part>, pictures: Map<string, string>, plan: Planner, save: (steps?: Step[]) => void) {
   const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
   const slider = get<HTMLInputElement>('split')
-  const stylePicker = get<HTMLSelectElement>('style')
   const name = get<HTMLInputElement>('step-name')
   const list = get('steps')
   const notice = get('problems')
@@ -184,7 +182,6 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
   const move = (by: 1 | -1) => chosen !== null && edit(moveStep(steps, chosen, by), chosen + by)
 
   function open(next: Project) {
-    if (!isOpen) view.setStyle(stylePicker.value as Style)
     isOpen = true
     const seenFrom = step()?.camera
     const isSame = project?.parts === next.parts
@@ -244,10 +241,6 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
   }
   for (const [id, action] of Object.entries(onClick)) button(id).addEventListener('click', action)
 
-  stylePicker.addEventListener('change', () => {
-    view.setStyle(stylePicker.value as Style)
-    render()
-  })
   slider.addEventListener('input', () => {
     render()
     if (answer) view.fit(standing(parts.keys()))
@@ -255,9 +248,9 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
 
   return {
     open,
+    render,
     close() {
       isOpen = false
-      view.setStyle('standard')
     },
     move,
     /** Moves to the next or previous step. Before the first comes the whole robot. */

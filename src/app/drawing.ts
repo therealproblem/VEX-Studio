@@ -3,7 +3,7 @@ import * as THREE from 'three'
 /** Styles drawn with flat colours and lines, without perspective. The numbers tell the shader which is which. */
 const LOOKS = { instructions: 0, blueprint: 1 }
 export type DrawnStyle = keyof typeof LOOKS
-/** Ways to draw the steps. Standard is the look used for building. */
+/** Ways to draw the robot, wherever it is shown. */
 export type Style = 'standard' | 'realistic' | DrawnStyle
 
 export const isDrawn = (style: Style): style is DrawnStyle => style in LOOKS
@@ -155,8 +155,21 @@ export function createDrawing(renderer: THREE.WebGLRenderer) {
   const flat = new THREE.OrthographicCamera()
   const size = new THREE.Vector2()
 
-  /** `focus` is the point the camera turns around. Things there keep the size they have in the standard style. */
-  return function draw(scene: THREE.Scene, camera: THREE.PerspectiveCamera, focus: THREE.Vector3, style: DrawnStyle, hasNew: boolean) {
+  /**
+   * The same view as `camera` without perspective, which is what the drawn styles show.
+   * `focus` is the point the camera turns around. Things there keep the size they have in the standard style.
+   */
+  function flatten(camera: THREE.PerspectiveCamera, focus: THREE.Vector3) {
+    const up = camera.position.distanceTo(focus) * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))
+    Object.assign(flat, { left: -up * camera.aspect, right: up * camera.aspect, top: up, bottom: -up })
+    flat.position.copy(camera.position)
+    flat.quaternion.copy(camera.quaternion)
+    flat.updateProjectionMatrix()
+    flat.updateMatrixWorld()
+    return flat
+  }
+
+  function draw(scene: THREE.Scene, camera: THREE.PerspectiveCamera, focus: THREE.Vector3, style: DrawnStyle, hasNew: boolean) {
     renderer.getDrawingBufferSize(size)
     if (target.width !== size.x || target.height !== size.y) target.setSize(size.x, size.y)
 
@@ -169,15 +182,12 @@ export function createDrawing(renderer: THREE.WebGLRenderer) {
       far = Math.max(far, middle + o.boundingSphere.radius)
     })
     if (near > far) [near, far] = [0, 1]
-    const up = camera.position.distanceTo(focus) * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))
-    Object.assign(flat, { left: -up * camera.aspect, right: up * camera.aspect, top: up, bottom: -up, near: near - 1, far: far + 1 })
-    flat.position.copy(camera.position)
-    flat.quaternion.copy(camera.quaternion)
-    flat.updateProjectionMatrix()
+    Object.assign(flat, { near: near - 1, far: far + 1 })
+    flatten(camera, focus)
 
     uniforms.pixel.value.set(1 / size.x, 1 / size.y)
     uniforms.range.value = flat.far - flat.near
-    uniforms.mmPerPixel.value = (2 * up) / size.y
+    uniforms.mmPerPixel.value = (2 * flat.top) / size.y
     uniforms.scale.value = renderer.getPixelRatio()
     uniforms.look.value = LOOKS[style]
     uniforms.hasNew.value = hasNew
@@ -186,4 +196,5 @@ export function createDrawing(renderer: THREE.WebGLRenderer) {
     renderer.setRenderTarget(null)
     renderer.render(page, flat)
   }
+  return { draw, flatten }
 }

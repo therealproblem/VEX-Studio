@@ -36,6 +36,32 @@ test('parts are browsed by group, and only load when picked', async ({ page }) =
   await expect.poll(loaded).toEqual(['228-2500-031'])
 })
 
+for (const style of ['instructions', 'blueprint'])
+  test(`parts snap and are picked where they are drawn in the ${style} style`, async ({ page }, info) => {
+    const errors: string[] = []
+    page.on('console', (m) => (m.type() === 'error' || m.text().includes('GL_INVALID')) && errors.push(m.text()))
+    await page.getByLabel('Style').selectOption(style)
+    const beam = await placeAt('2x12 Beam', 0.3, 0.7) // off centre, where perspective would shift it most
+    const holes = await page.evaluate((id) => {
+      const { library, project } = (window as any).studio
+      return library.get(project().parts.find((p: any) => p.id === id).part).connectors.filter((c: any) => c.kind === 'hole').map((c: any) => c.at)
+    }, beam)
+    await studio.take('1x1 Connector Pin')
+    await studio.hover(beam, holes[0])
+    await page.screenshot({ path: info.outputPath('snapped.png') })
+    await studio.click()
+    await studio.press('Escape')
+    const pin = await studio.lastId()
+    await studio.expectJoined(pin, beam, holes[0])
+
+    const { x, y } = await studio.between(beam, holes.at(-2), holes.at(-1)) // solid, unlike the middle
+    await page.mouse.click(x, y)
+    await expect(button('Delete')).toBeEnabled()
+    await studio.press('Delete')
+    expect((await studio.project()).parts.map((p) => p.id)).toEqual([pin])
+    expect(errors).toEqual([])
+  })
+
 test('a part that is still loading can be swapped or put back', async ({ page }) => {
   // Hold the beam's shape back until the test lets it through.
   let release = () => {}

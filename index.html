@@ -14,6 +14,15 @@
         <button id="plan" aria-pressed="false" aria-label="Steps" data-tip="Steps"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6h10M10 12h10M10 18h10M4 5l1.5-1v4M4 11h2l-2 3h2M4 16.5h2v3H4M4.5 18H6"/></svg></button>
         <button id="book" aria-pressed="false" aria-label="Manual" data-tip="Manual"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6c-2-1.5-5-2-8-2v14c3 0 6 .5 8 2 2-1.5 5-2 8-2V4c-3 0-6 .5-8 2zM12 6v14"/></svg></button>
         <button id="fit" aria-label="Show all" data-tip="Show all (F)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><rect x="9" y="9" width="6" height="6"/></svg></button>
+        <span id="style-button" data-tip="Style">
+          <svg viewBox="0 0 34 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16M12 8h6.9M12 12h8M12 16h6.9M26 10.5l3 3 3-3"/></svg>
+          <select id="style" aria-label="Style">
+            <option value="standard">Standard</option>
+            <option value="realistic">Realistic</option>
+            <option value="instructions">Instructions</option>
+            <option value="blueprint">Blueprint</option>
+          </select>
+        </span>
       </div>
       <div role="toolbar" aria-label="Project" data-mode="build">
         <button id="new" aria-label="New" data-tip="New"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6v18h12V7zM14 3v4h4M12 11v6M9 14h6"/></svg></button>
@@ -54,14 +63,6 @@
       <div id="palette" role="group" aria-label="Parts"><p id="no-match" hidden>No parts match.</p></div>
     </aside>
     <aside id="steps-panel" aria-label="Build steps" data-mode="steps" hidden>
-      <label>Style
-        <select id="style">
-          <option value="instructions">Instructions</option>
-          <option value="standard">Standard</option>
-          <option value="realistic">Realistic</option>
-          <option value="blueprint">Blueprint</option>
-        </select>
-      </label>
       <label>Split apart <input type="range" id="split" min="0" max="1000" value="0" /></label>
       <p id="problems" role="status"></p>
       <ol id="steps"></ol>

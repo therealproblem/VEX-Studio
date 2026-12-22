@@ -88,24 +88,43 @@ test('overlapping parts are reported instead of guessed at', async ({ page }) =>
   await expect(page.locator('#problems')).toHaveText('Nothing here yet. Build something first.')
 })
 
-test('the steps can be drawn in different styles', async ({ page }, info) => {
+test('the style applies to building, the steps and the manual', async ({ page }, info) => {
   const errors: string[] = []
   page.on('console', (m) => (m.type() === 'error' || m.text().includes('GL_INVALID')) && errors.push(m.text()))
   await openProject(page, await drivetrain())
   const view = page.locator('#view')
   const building = await view.screenshot()
+  const pick = (style: string) => page.getByLabel('Style').selectOption(style)
+  await pick('blueprint')
+  expect((await view.screenshot({ path: info.outputPath('building.png') })).equals(building)).toBe(false)
   await button(page, 'Steps').click()
+  await expect(page.getByLabel('Style')).toHaveValue('blueprint')
   await rows(page).nth(9).click()
   await slide(page, 120)
   const seen = new Set<string>()
   for (const style of ['standard', 'instructions', 'realistic', 'blueprint']) {
-    await page.getByLabel('Style').selectOption(style)
+    await pick(style)
     seen.add((await view.screenshot({ path: info.outputPath(`${style}.png`) })).toString('base64'))
   }
   expect(seen.size).toBe(4)
 
-  // Building always looks the same.
+  // The manual is drawn again when the style changes, even while it is still being drawn.
+  await button(page, 'Manual').click()
+  const done = () => expect(button(page, 'Print or save as PDF')).toBeEnabled({ timeout: 20_000 })
+  const picture = page.locator('.page .shot img').first()
+  await done()
+  const blue = await picture.getAttribute('src')
+  await page.screenshot({ path: info.outputPath('manual.png') })
+  await pick('realistic')
+  await pick('instructions')
+  await done()
+  expect(await picture.getAttribute('src')).not.toBe(blue)
+  await expect(page.locator('.page')).toHaveCount(11)
+
+  // Going back to the first style brings back the first look.
+  await pick('standard')
   await button(page, 'Build').click()
+  await page.mouse.move(5, 5)
   expect((await view.screenshot()).equals(building)).toBe(true)
   expect(errors).toEqual([])
 })

@@ -6,6 +6,7 @@ import { HALF_PITCH } from '../core/shape.ts'
 import { findJoints, follow, inWorld, joinedTo, pullOff } from '../core/snap.ts'
 import { add, compose, NO_TURN, times, turn, type Vec3 } from '../core/vec.ts'
 import { aimCarry, carriedParts, HIDDEN_SNAP_DISTANCE, SNAP_DISTANCE, startCarry, turnCarry, type Carry } from './carry.ts'
+import type { Style } from './drawing.ts'
 import { createManual } from './manual.ts'
 import { createPlanner } from './planner.ts'
 import { createStepsPanel } from './steps-panel.ts'
@@ -21,6 +22,7 @@ const canvas = get<HTMLCanvasElement>('view')
 const palette = get('palette')
 const search = get<HTMLInputElement>('search')
 const file = get<HTMLInputElement>('file')
+const stylePicker = get<HTMLSelectElement>('style')
 const button = (id: string) => get<HTMLButtonElement>(id)
 
 /** Shapes loaded so far. */
@@ -28,6 +30,7 @@ const library = new Map<string, Part>()
 /** Thumbnail of every part there is, loaded or not. */
 const pictures = new Map<string, string>()
 const view = createView(canvas, library)
+view.setStyle(stylePicker.value as Style) // browsers can bring back the last choice on reload
 const plan = createPlanner(library)
 const steps = createStepsPanel(view, library, pictures, plan, (next) => {
   const { steps: _, ...project } = history.present
@@ -497,8 +500,6 @@ canvas.addEventListener('pointercancel', () => {
 /** Keys for the steps and the manual, where parts can't be edited. */
 function otherKey(e: KeyboardEvent) {
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
-  // Sliders and pick lists use the arrow keys themselves.
-  const isTaken = key.startsWith('Arrow') && (e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement && e.target.type === 'range'))
   const inSteps: Record<string, () => void> = {
     ArrowDown: () => (e.altKey ? steps.move(1) : steps.go(1)),
     ArrowRight: () => steps.go(1),
@@ -511,7 +512,7 @@ function otherKey(e: KeyboardEvent) {
   const action =
     e.ctrlKey || e.metaKey
       ? key === 's' ? saveFile : isSteps && inStepsWithCtrl[key]
-      : key === 'Escape' ? () => setMode('build') : isSteps && !isTaken && inSteps[key]
+      : key === 'Escape' ? () => setMode('build') : isSteps && inSteps[key]
   if (!action) return
   e.preventDefault()
   action()
@@ -520,6 +521,8 @@ function otherKey(e: KeyboardEvent) {
 window.addEventListener('keydown', (e) => {
   const typing = e.target instanceof HTMLInputElement && ['search', 'text'].includes(e.target.type)
   if (typing && e.key !== 'Escape') return
+  // Sliders and pick lists use the arrow keys themselves.
+  if (e.key.startsWith('Arrow') && (e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement && e.target.type === 'range'))) return
   if (e.key === 'Escape' && get('colors').matches(':popover-open')) return // the browser closes it
   if (mode !== 'build') return otherKey(e)
   const { right, forward } = view.screenAxes()
@@ -600,6 +603,13 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
 }
 for (const [id, action] of Object.entries(onClick)) button(id).addEventListener('click', action)
 file.addEventListener('change', openFile)
+stylePicker.addEventListener('change', () => {
+  view.setStyle(stylePicker.value as Style)
+  manual.forget()
+  if (mode === 'steps') steps.render()
+  if (mode === 'manual') manual.open(history.present)
+  render()
+})
 
 for (const [name, color] of Object.entries(COLORS)) {
   const swatch = document.createElement('button')
@@ -635,6 +645,7 @@ function chooseLanguage(next: Language) {
   Object.assign(button('language'), { lang: other, textContent: other === 'en' ? 'English' : '中文' })
   for (const translate of labels) translate()
   say(said)
+  manual.forget()
   if (mode === 'steps') steps.translate()
   if (mode === 'manual') manual.open(history.present)
   render()

@@ -49,7 +49,23 @@ h1 {
   align-items: center;
   gap: 0.25rem;
 }
-button {
+/* Looks like the buttons beside it. The real list lies on top, unseen, so the browser opens its own dropdown. */
+#style {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  color: var(--ink);
+  font: inherit;
+  background: var(--page);
+  opacity: 0;
+  cursor: pointer;
+}
+#style-button:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+button,
+#style-button {
   padding: 0.35rem;
   color: inherit;
   font: inherit;
@@ -58,7 +74,8 @@ button {
   border-radius: 6px;
   cursor: pointer;
 }
-button svg {
+button svg,
+#style-button svg {
   display: block;
   width: 1.25rem;
   height: 1.25rem;
@@ -67,6 +84,9 @@ button svg {
   stroke-width: 1.75;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+#style-button svg {
+  width: auto;
 }
 [data-tip] {
   position: relative;
@@ -85,7 +105,8 @@ button svg {
   content: attr(data-tip);
   pointer-events: none;
 }
-button:hover:enabled {
+button:hover:enabled,
+#style-button:hover {
   background: light-dark(#eef1f5, #2a303a);
 }
 button:disabled {

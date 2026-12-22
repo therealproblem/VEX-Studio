@@ -10,6 +10,8 @@ import { createFloor } from './floor.ts'
 
 /** The camera comes no closer than this when it fits parts into the view. Millimetres. */
 const CLOSEST = 100
+/** Without perspective, what is behind the camera is on show too, so aiming starts this far back. Millimetres. */
+const FAR_BACK = 100_000
 /** Where to look at a step from: the usual side, then the others from above, then from below. A lower weight needs to show more. */
 const SIDES = [
   { height: 170, turns: [0], weight: 2 },
@@ -75,7 +77,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
 
   /** Draws one frame soon, only when something changed, so an idle page costs nothing. */
-  const draw = createDrawing(renderer)
+  const { draw, flatten } = createDrawing(renderer)
   let style: Style = 'standard'
   let hasNew = false
   let queued = false
@@ -92,10 +94,14 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     else renderer.render(scene, camera)
   }
   controls.addEventListener('change', redraw)
+  /** Drawn lines have no smoothing of their own, so they are drawn larger and shrunk by the browser. */
+  const sharpness = () => (isDrawn(style) ? Math.min(devicePixelRatio + 1, 3) : Math.min(devicePixelRatio, 1.5))
   function resize() {
     const { clientWidth, clientHeight } = canvas
     const size = renderer.getSize(new THREE.Vector2())
-    if (!clientWidth || !clientHeight || (clientWidth === size.x && clientHeight === size.y)) return
+    const isSame = clientWidth === size.x && clientHeight === size.y && renderer.getPixelRatio() === sharpness()
+    if (!clientWidth || !clientHeight || isSame) return
+    renderer.setPixelRatio(sharpness()) // pictures for the manual change it
     renderer.setSize(clientWidth, clientHeight, false)
     camera.aspect = clientWidth / clientHeight
     camera.updateProjectionMatrix()
@@ -138,15 +144,14 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   scene.add(outline)
   const boxEdges = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)).getAttribute('position')
 
-  const marker = new THREE.Mesh(
-    new THREE.SphereGeometry(1.6, 16, 12),
-    new THREE.MeshBasicMaterial({ color: '#12a150', depthTest: false, transparent: true }),
-  )
+  /** Has no copies, but the drawn styles only draw instanced meshes. */
+  const marker = new THREE.InstancedMesh<THREE.SphereGeometry, THREE.Material>(new THREE.SphereGeometry(1.6, 16, 12), new THREE.Material(), 1)
+  marker.frustumCulled = false
   marker.renderOrder = 1
   scene.add(marker)
 
   /** Dots on the ports a cable can go in. */
-  const dots = new THREE.InstancedMesh(new THREE.SphereGeometry(2.4, 16, 12), new THREE.MeshBasicMaterial({ color: '#1f5fbf', transparent: true }), 0) // see-through, like the marker, so the floor isn't drawn over them
+  const dots = new THREE.InstancedMesh<THREE.SphereGeometry, THREE.Material>(new THREE.SphereGeometry(2.4, 16, 12), new THREE.Material(), 0)
   dots.frustumCulled = false
   scene.add(dots)
 
@@ -158,11 +163,12 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     spots.forEach((at, i) => dots.setMatrixAt(i, new THREE.Matrix4().makeTranslation(...at)))
     dots.count = spots.length
     dots.instanceMatrix.needsUpdate = true
+    dots.computeBoundingSphere()
     redraw()
   }
 
   const guides = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.4, 0.4, 1, 8), drawnMaterial('#e0127c', true), 0)
-  guides.geometry.setAttribute(MARK, new THREE.InstancedBufferAttribute(new Float32Array(2), 2, false, 1e9)) // the same for all
+  for (const { geometry } of [guides, dots, marker]) geometry.setAttribute(MARK, new THREE.InstancedBufferAttribute(new Float32Array(2), 2, false, 1e9)) // the same for all
   scene.add(guides)
 
   function showGuides(lines: [Vec3, Vec3][]) {
@@ -246,10 +252,13 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     redraw()
   }
 
+  /** The camera as the style shows it. */
+  const eye = () => (isDrawn(style) ? flatten(camera, controls.target) : camera)
   const raycaster = new THREE.Raycaster()
   function aim(x: number, y: number) {
     const pointer = new THREE.Vector2((x / canvas.clientWidth) * 2 - 1, 1 - (y / canvas.clientHeight) * 2)
-    raycaster.setFromCamera(pointer, camera)
+    raycaster.setFromCamera(pointer, eye())
+    if (isDrawn(style)) raycaster.ray.recast(-FAR_BACK)
   }
 
   /** The part under a point on the canvas. */
@@ -267,28 +276,31 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     const { origin, direction } = raycaster.ray
     const reach = (height - origin.y) / direction.y
     const limit = Math.max(3000, 3 * camera.position.distanceTo(controls.target)) // zoomed out, everything is far
-    return reach > 0 && reach < limit ? raycaster.ray.at(reach, new THREE.Vector3()).toArray() : null
+    const fromCamera = isDrawn(style) ? Math.abs(reach - FAR_BACK) : reach
+    return reach > 0 && fromCamera < limit ? raycaster.ray.at(reach, new THREE.Vector3()).toArray() : null
   }
 
   /** Canvas position of a point, and its distance from the camera. */
   function project(at: Vec3) {
     const point = new THREE.Vector3(...at)
     const depth = point.distanceTo(camera.position)
-    point.project(camera)
-    return { x: ((point.x + 1) / 2) * canvas.clientWidth, y: ((1 - point.y) / 2) * canvas.clientHeight, depth, visible: point.z < 1 }
+    point.project(eye())
+    return { x: ((point.x + 1) / 2) * canvas.clientWidth, y: ((1 - point.y) / 2) * canvas.clientHeight, depth, visible: isDrawn(style) || point.z < 1 }
   }
 
   /** Whether nothing but cables and the parts in `ignore` hides a point. `slack` is how far inside its own part it may be, in mm. */
   function canSee(at: Vec3, slack: number, ignore: Set<number>): boolean {
-    const away = new THREE.Vector3(...at).sub(camera.position)
-    raycaster.set(camera.position, away.clone().normalize())
-    raycaster.far = away.length() - slack
+    const [point, sight] = [new THREE.Vector3(...at), new THREE.Vector3(...lookFrom(at))]
+    const away = isDrawn(style) ? FAR_BACK : point.distanceTo(camera.position)
+    raycaster.set(point.addScaledVector(sight, -away), sight)
+    raycaster.far = away - slack
     const hits = raycaster.intersectObjects([...batches].flatMap(([id, b]) => (isCableShape(id) ? [] : b.meshes)), false)
     raycaster.far = Infinity
     return hits.every((hit) => ignore.has(batches.get(hit.object.userData.part)!.ids[hit.instanceId!]))
   }
 
   function lookFrom(at: Vec3): Vec3 {
+    if (isDrawn(style)) return camera.getWorldDirection(new THREE.Vector3()).toArray()
     return new THREE.Vector3(...at).sub(camera.position).normalize().toArray()
   }
 
@@ -392,9 +404,11 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     redraw()
   }
 
+  let hasFloor = true
   /** Parts that are split apart can hang below the floor, so the steps are shown without it. */
   function showFloor(isVisible: boolean) {
-    floor.visible = isVisible
+    hasFloor = isVisible
+    floor.visible = hasFloor && !isDrawn(style)
     redraw()
   }
 
@@ -415,8 +429,13 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     sky.visible = !isRealistic
     paintAround(isDark)
     outline.visible = !isDrawn(style) // the drawn styles outline new parts themselves
-    // Drawn lines have no smoothing of their own, so they are drawn larger and shrunk by the browser.
-    renderer.setPixelRatio(isDrawn(style) ? Math.min(devicePixelRatio + 1, 3) : Math.min(devicePixelRatio, 1.5))
+    floor.visible = hasFloor && !isDrawn(style) // they are drawn on a blank page
+    for (const [mesh, color] of [[marker, '#12a150'], [dots, '#1f5fbf']] as const) {
+      mesh.material.dispose()
+      mesh.material = isDrawn(style) ? drawnMaterial(color, true) : new THREE.MeshBasicMaterial({ color, transparent: true }) // so the floor isn't drawn over them
+    }
+    marker.material.depthTest = false
+    renderer.setPixelRatio(sharpness())
     for (const { layers, meshes } of batches.values())
       meshes.forEach((mesh, i) => {
         ;(mesh.material as THREE.Material).dispose()
@@ -424,7 +443,6 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
       })
     redraw()
   }
-  setStyle('standard')
 
   return { show, showPorts, setStyle, setDark, pick, onLevel, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, picture, showFloor, controls }
 }

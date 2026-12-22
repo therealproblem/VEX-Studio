@@ -18,9 +18,8 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
   /** What the pages show, or are being drawn for. */
   let project: Project | null = null
   let isDone = false
-  let drawnIn = language
-  /** Goes up with each drawing, so one that is no longer wanted knows to stop. */
-  let turn = 0
+  /** Goes up whenever the pages being drawn are no longer wanted. */
+  let run = 0
 
   const element = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string, ...content: (Node | string)[]) => {
     const made = document.createElement(tag)
@@ -52,8 +51,9 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
     pages.replaceChildren()
   }
 
-  async function draw(next: Project, own: number) {
-    const isWanted = () => own === turn
+  async function draw(next: Project) {
+    const mine = ++run
+    const isWanted = () => mine === run
     const parts = new Map(next.parts.filter((p) => library.has(p.part)).map((p) => [p.id, p]))
     if (!parts.size) return void (note.textContent = t('Nothing here yet. Build something first.'))
     note.textContent = t('Drawing the pages…')
@@ -95,30 +95,29 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
       .join(' ')
   }
 
+  /** Draws the pages again the next time the manual is opened. */
+  function forget() {
+    project = null
+    run++
+  }
+
   return {
+    forget,
     open(next: Project) {
-      view.setStyle('instructions')
-      if (project === next && isDone && drawnIn === language) return // nothing changed since it was drawn
+      if (project === next && isDone) return // nothing changed since it was drawn
       project = next
       isDone = false
-      drawnIn = language
-      const own = ++turn
       print.disabled = true
       clear()
-      draw(next, own).catch((error) => {
+      draw(next).catch((error) => {
         console.error(error)
-        if (own !== turn) return
+        if (project !== next) return
         project = null
         note.textContent = t('Something went wrong while making the manual. Go back to Steps, then try Manual again.')
       })
     },
     close() {
-      if (!isDone) {
-        // Stop drawing: the view is needed elsewhere.
-        project = null
-        turn++
-      }
-      view.setStyle('standard')
+      if (!isDone) forget() // stop drawing: the view is needed elsewhere
     },
   }
 }
