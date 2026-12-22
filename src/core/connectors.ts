@@ -4,6 +4,7 @@ import { add, anySide, cross, distance, dot, flatten, length, times, unit, type 
 /**
  * A point where one part can join another.
  * hole takes pin or shaft, socket takes shaft, tire takes rim.
+ * Chain links use rim and tire too: the hinge bar on one end turns inside the eyes of the next link.
  */
 export interface Connector {
   kind: 'hole' | 'pin' | 'socket' | 'shaft' | 'rim' | 'tire'

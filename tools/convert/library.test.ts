@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import type { Connector } from '../../src/core/connectors.ts'
 import type { Part, PartListing } from '../../src/core/part.ts'
-import { canJoin } from '../../src/core/snap.ts'
+import { canJoin, findJoints, joinedTo } from '../../src/core/snap.ts'
+import { turn, type Vec3 } from '../../src/core/vec.ts'
 
 // The VEX files stay off git, so these checks only run where the parts have been converted.
 const folder = 'vex-cad/parts'
@@ -37,6 +38,15 @@ test.skipIf(!existsSync(folder))('parts the finder cannot read get their snap po
   expect(canJoin(hub, tire)).toBe(true)
 })
 
+test.skipIf(!existsSync(folder))('chain and tread links hinged together are one piece', () => {
+  const [chain, tread] = ['228-2500-230', '228-2500-231']
+  const library = new Map([chain, tread].map((id) => [id, load(id)]))
+  const link = (id: number, part: string, z: number, angle = 0) => ({ id, part, position: [0, 0, z] as Vec3, rotation: turn([1, 0, 0], angle) })
+  // Each link's bar sits in the eyes of the next. The last one is bent around the hinge, and the loose one is a link away.
+  const parts = [link(1, chain, 0), link(2, chain, 6.35), link(3, tread, 12.7), link(4, chain, -6.35, 0.7), link(5, chain, 25.4)]
+  expect([...joinedTo([1], findJoints(parts, library))].sort()).toEqual([1, 2, 3, 4])
+})
+
 test.skipIf(!existsSync(folder))('every converted part has usable snap points or is known to have none', () => {
   const listing: PartListing[] = JSON.parse(readFileSync(`${folder}/index.json`, 'utf8'))
   const without = listing.filter(({ id }) => !load(id).connectors.length).map((p) => p.name)
@@ -54,7 +64,6 @@ test.skipIf(!existsSync(folder))('every converted part has usable snap points or
     '2x40mm Rubber Belt',
     '2x50mm Rubber Belt',
     '2x60mm Rubber Belt',
-    'Chain Link',
     'Silicone Rubber Band #32',
     'Silicone Rubber Band #64',
     'Silicone Rubber Band #117B',
