@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises'
 import { Studio } from './studio.ts'
 
 test('builds a drivetrain by hand', async ({ page }, info) => {
+  test.slow() // it places a whole robot, part by part
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   const studio = new Studio(page)
