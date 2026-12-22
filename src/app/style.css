@@ -2,10 +2,12 @@
   box-sizing: border-box;
 }
 :root {
-  --ink: #1d2430;
-  --quiet: #5b6472;
-  --line: #d9dde4;
-  --accent: #1f5fbf;
+  color-scheme: light dark; /* the theme button picks one */
+  --page: light-dark(#fff, #1b1f26);
+  --ink: light-dark(#1d2430, #e4e8ee);
+  --quiet: light-dark(#5b6472, #a3acba);
+  --line: light-dark(#d9dde4, #3a414d);
+  --accent: light-dark(#1f5fbf, #3474d4);
 }
 body {
   display: grid;
@@ -13,7 +15,7 @@ body {
   height: 100vh;
   margin: 0;
   color: var(--ink);
-  background: #fff;
+  background: var(--page);
   font: 0.875rem/1.4 system-ui, sans-serif;
 }
 header,
@@ -51,7 +53,7 @@ button {
   padding: 0.35rem;
   color: inherit;
   font: inherit;
-  background: #fff;
+  background: var(--page);
   border: 1px solid var(--line);
   border-radius: 6px;
   cursor: pointer;
@@ -75,7 +77,7 @@ button svg {
   left: 0;
   z-index: 1;
   padding: 0.2rem 0.5rem;
-  color: #fff;
+  color: var(--page);
   font-size: 0.75rem;
   white-space: nowrap;
   background: var(--ink);
@@ -84,10 +86,10 @@ button svg {
   pointer-events: none;
 }
 button:hover:enabled {
-  background: #eef1f5;
+  background: light-dark(#eef1f5, #2a303a);
 }
 button:disabled {
-  color: #9aa1ac;
+  color: light-dark(#9aa1ac, #67707e);
   cursor: default;
 }
 :focus-visible {
@@ -135,7 +137,7 @@ button[aria-current='true']:hover:enabled {
   width: 1.6rem;
   height: 1.6rem;
   padding: 0;
-  border-color: #0003;
+  border-color: light-dark(#0003, #fff5);
   border-radius: 50%;
 }
 #original {
@@ -177,7 +179,7 @@ aside {
   flex: none;
   width: 48px;
   height: 48px;
-  background: #dfe3e9;
+  background: light-dark(#dfe3e9, #8d95a2); /* black and white parts both show */
   border-radius: 4px;
 }
 #palette ul {
@@ -190,7 +192,7 @@ aside {
   top: 0;
   padding: 0.45rem 0.25rem;
   font-weight: 600;
-  background: #fff;
+  background: var(--page);
   border-bottom: 1px solid var(--line);
   cursor: pointer;
 }
@@ -223,7 +225,7 @@ aside {
 }
 #steps em {
   display: block;
-  color: #b3261e;
+  color: light-dark(#b3261e, #ff9a90);
   font-style: normal;
 }
 #steps [aria-current='true'] em {
@@ -266,7 +268,7 @@ aside {
   padding: 0.1rem;
   font-weight: 400;
 }
-#language {
+#dark {
   margin-left: auto;
 }
 #split-off,
@@ -281,12 +283,12 @@ canvas {
   touch-action: none;
 }
 
-/* The manual. Pages look the same on screen as on paper. */
+/* The manual. Pages look the same on screen as on paper, whatever the theme. */
 #manual {
   grid-column: 1 / -1;
   padding: 1rem;
   overflow-y: auto;
-  background: #e9ecf1;
+  background: light-dark(#e9ecf1, #12151a);
 }
 #manual-note {
   margin: 0 auto 1rem;
@@ -300,7 +302,9 @@ canvas {
   aspect-ratio: 1.48; /* fits both A4 and Letter on its side */
   margin: 0 auto 1rem;
   padding: 2rem;
-  background: #fff;
+  color: var(--ink);
+  background: var(--page);
+  color-scheme: light;
 }
 .page.all {
   display: block;
@@ -371,6 +375,9 @@ canvas {
   margin: 10mm;
 }
 @media print {
+  :root {
+    color-scheme: light !important; /* paper is white, also around the pages */
+  }
   body:has(#manual:not([hidden])) {
     display: block;
     height: auto;

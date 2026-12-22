@@ -11,6 +11,7 @@ export const CHINESE = {
   New: '新建',
   'Open file': '打开文件',
   'Save file': '保存文件',
+  'Dark theme': '深色主题',
   History: '历史记录',
   Undo: '撤销',
   'Undo (Ctrl+Z)': '撤销 (Ctrl+Z)',

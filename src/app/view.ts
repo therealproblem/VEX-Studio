@@ -66,8 +66,6 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
   renderer.setClearColor(0, 0)
   const scene = new THREE.Scene()
-  const backdrop = new THREE.Color('#f4f5f7')
-  const studio = new THREE.Color('#cfd4db') // dark enough for white parts to stand out
   const { sky, sun } = addLights(scene)
   const floor = new THREE.GridHelper(FLOOR_SQUARES * PITCH, FLOOR_SQUARES, '#b9c0cb', '#dde1e7')
   floor.position.y = -0.1
@@ -366,7 +364,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     fit(parts, best.side)
   }
 
-  /** Draws a step for the manual. The canvas must be off screen: it gets its own size back when it is next shown. */
+  /** Draws a step for the manual, always in the light theme. The canvas must be off screen: it gets its own size back when it is next shown. */
   function picture(parts: PlacedPart[], fresh: Set<number>, from: Camera | undefined, width: number, height: number): Promise<Blob> {
     renderer.setPixelRatio(2) // so lines and outlines are as thick for their picture as on screen
     renderer.setSize(width / 2, height / 2, false)
@@ -375,8 +373,25 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     show(parts, fresh, null)
     if (from) setCamera(from)
     else fitClearly(parts)
+    paintAround(false)
     drawNow()
+    paintAround(isDark)
     return new Promise((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('The picture could not be drawn.'))), 'image/jpeg', 0.92))
+  }
+
+  let isDark = false
+  /** Colours what is around the parts. The drawn styles are a printed page, the same in both themes. */
+  function paintAround(dark: boolean) {
+    // The realistic light one is dark enough for white parts to stand out, the dark ones light enough for black parts.
+    const [light, night] = style === 'realistic' ? ['#cfd4db', '#474d58'] : ['#f4f5f7', '#3b414b']
+    scene.background = isDrawn(style) ? null : new THREE.Color(dark ? night : light)
+    floor.material.color.set(dark ? '#656c78' : '#ffffff') // tints the lines
+    outline.material.color.set(dark ? '#8fbcff' : '#1f5fbf')
+  }
+  function setDark(next: boolean) {
+    isDark = next
+    paintAround(isDark)
+    redraw()
   }
 
   /** Parts that are split apart can hang below the floor, so the steps are shown without it. */
@@ -400,7 +415,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     scene.environmentIntensity = 0.3
     sun.intensity = isRealistic ? 1.5 : 1.8
     sky.visible = !isRealistic
-    scene.background = isDrawn(style) ? null : isRealistic ? studio : backdrop
+    paintAround(isDark)
     outline.visible = !isDrawn(style) // the drawn styles outline new parts themselves
     // Drawn lines have no smoothing of their own, so they are drawn larger and shrunk by the browser.
     renderer.setPixelRatio(isDrawn(style) ? Math.min(devicePixelRatio + 1, 3) : Math.min(devicePixelRatio, 1.5))
@@ -413,7 +428,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   }
   setStyle('standard')
 
-  return { show, showPorts, setStyle, pick, onLevel, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, picture, showFloor, controls }
+  return { show, showPorts, setStyle, setDark, pick, onLevel, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, picture, showFloor, controls }
 }
 
 /** Draws a small picture of each part for the palette. */

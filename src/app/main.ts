@@ -13,6 +13,7 @@ import { createView } from './view.ts'
 
 const STORE = 'vex-studio.project'
 const LANGUAGE_STORE = 'vex-studio.language'
+const THEME_STORE = 'vex-studio.theme'
 const COLORS = { White: '#f2f2f2', Grey: '#9a9da1', Black: '#2b2d30', Red: '#d22630', Orange: '#ff8200', Yellow: '#ffcd00', Green: '#00933b', Blue: '#0077c8', Purple: '#5f259f', Pink: '#e0458b' }
 
 const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
@@ -133,7 +134,7 @@ function setHistory(next: History) {
   history = next
   const ids = new Set([...history.present.parts, ...(history.present.cables ?? [])].map((p) => p.id))
   selected = new Set([...selected].filter((id) => ids.has(id)))
-  if (history.present !== lastSaved) saveState = 'Saving…'
+  saveState = history.present === lastSaved ? 'Saved in this browser' : 'Saving…' // undo can bring back what is saved
   clearTimeout(saveTimer)
   saveTimer = window.setTimeout(saveNow, 300)
   if (mode === 'steps') steps.open(history.present)
@@ -587,6 +588,11 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
   plan: () => setMode('steps'),
   book: () => setMode('manual'),
   print: () => window.print(),
+  dark: () => {
+    const isDark = button('dark').getAttribute('aria-pressed') !== 'true'
+    chooseTheme(isDark)
+    localStorage.setItem(THEME_STORE, isDark ? 'dark' : 'light')
+  },
   language: () => {
     chooseLanguage(language === 'en' ? 'zh-CN' : 'en')
     localStorage.setItem(LANGUAGE_STORE, language)
@@ -634,6 +640,13 @@ function chooseLanguage(next: Language) {
   render()
 }
 
+/** The manual stays light, so it isn't drawn again. */
+function chooseTheme(isDark: boolean) {
+  document.documentElement.style.colorScheme = isDark ? 'dark' : 'light'
+  button('dark').setAttribute('aria-pressed', String(isDark))
+  view.setDark(isDark)
+}
+
 search.addEventListener('input', () => {
   const words = search.value.toLowerCase().split(/\s+/).filter(Boolean)
   // Short numbers are sizes. Only longer ones are looked for in the part number too.
@@ -661,6 +674,8 @@ window.addEventListener('storage', (e) => {
 
 // ---- Start
 
+const theme = localStorage.getItem(THEME_STORE)
+chooseTheme(theme ? theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches)
 findLabels(document.body)
 const chosen = localStorage.getItem(LANGUAGE_STORE) ?? navigator.language
 chooseLanguage(chosen.startsWith('zh') ? 'zh-CN' : 'en')
