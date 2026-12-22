@@ -64,8 +64,8 @@ function render() {
 
   const nothing = !selected.size && !carry
   button('copy').disabled = !selected.size || !!carry
-  for (const id of ['rotate', 'tip', 'roll', 'delete']) button(id).disabled = nothing
-  for (const b of get('colors').querySelectorAll('button')) b.disabled = nothing
+  for (const id of ['rotate', 'tip', 'roll', 'color', 'delete']) button(id).disabled = nothing
+  if (nothing) get('colors').hidePopover()
   const taken = wanted ?? (carry?.kind === 'new' ? carry.lead.part : null)
   palette.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false')
   if (taken) palette.querySelector(`[data-part="${taken}"]`)!.setAttribute('aria-pressed', 'true')
@@ -276,7 +276,8 @@ function remove() {
   if (selected.size) change(removeParts(history.present, selected))
 }
 
-function paint(color: string | undefined) {
+function paint(color?: string) {
+  get('colors').hidePopover()
   const apply = ({ color: _, ...p }: PlacedPart): PlacedPart => (color ? { ...p, color } : p)
   if (carry) {
     carry.parts = carry.parts.map(apply)
@@ -418,6 +419,7 @@ function otherKey(e: KeyboardEvent) {
 window.addEventListener('keydown', (e) => {
   const typing = e.target instanceof HTMLInputElement && ['search', 'text'].includes(e.target.type)
   if (typing && e.key !== 'Escape') return
+  if (e.key === 'Escape' && get('colors').matches(':popover-open')) return // the browser closes it
   if (mode !== 'build') return otherKey(e)
   const { right, forward } = view.screenAxes()
   const up: Vec3 = [0, 1, 0]
@@ -474,6 +476,7 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
   rotate: (e) => rotateParts([0, 1, 0], e.shiftKey),
   tip: (e) => tipParts(e.shiftKey),
   roll: (e) => rotateParts(view.screenAxes().forward, e.shiftKey),
+  original: () => paint(),
   delete: remove,
   fit: showAll,
   build: () => setMode('build'),
@@ -484,13 +487,13 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
 for (const [id, action] of Object.entries(onClick)) button(id).addEventListener('click', action)
 file.addEventListener('change', openFile)
 
-for (const [name, color] of [['Original', undefined], ...Object.entries(COLORS)] as [string, string | undefined][]) {
+for (const [name, color] of Object.entries(COLORS)) {
   const swatch = document.createElement('button')
   swatch.dataset.tip = name
   swatch.setAttribute('aria-label', name)
-  if (color) swatch.style.background = color
+  swatch.style.background = color
   swatch.addEventListener('click', () => paint(color))
-  get('colors').append(swatch)
+  button('original').before(swatch)
 }
 
 search.addEventListener('input', () => {

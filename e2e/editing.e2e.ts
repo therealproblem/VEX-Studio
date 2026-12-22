@@ -84,6 +84,7 @@ test('copy, colour, rotate and delete can all be undone and redone', async () =>
   await studio.press('ControlOrMeta+d')
   const box = (await studio.page.locator('#view').boundingBox())!
   await studio.page.mouse.click(box.x + box.width * 0.6, box.y + box.height * 0.6)
+  await button('Colour').click()
   await button('Red').click()
   await button('Rotate').click()
   const edited = await studio.project()
@@ -99,6 +100,28 @@ test('copy, colour, rotate and delete can all be undone and redone', async () =>
   expect(await studio.project()).toEqual(placed)
   for (let i = 0; i < 3; i++) await button('Redo').click()
   expect(await studio.project()).toEqual(edited)
+})
+
+test('colours stay behind their own button, and close again after one is picked', async () => {
+  await expect(button('Colour')).toBeDisabled()
+  await placeAt('1x4 Beam', 0.5, 0.5)
+  await expect(button('Red')).toBeHidden()
+
+  // Esc closes the picker without letting go of the part.
+  await button('Colour').click()
+  await expect(button('Red')).toBeVisible()
+  await studio.press('Escape')
+  await expect(button('Red')).toBeHidden()
+  await expect(button('Colour')).toBeEnabled()
+
+  await button('Colour').click()
+  await button('Red').click()
+  await expect(button('Red')).toBeHidden()
+  expect((await studio.project()).parts[0].color).toBe('#d22630')
+  await button('Colour').click()
+  await button('Reset to original').click()
+  await expect(button('Reset to original')).toBeHidden()
+  expect((await studio.project()).parts[0].color).toBeUndefined()
 })
 
 test('R, T and Y each turn a part around a different axis', async () => {

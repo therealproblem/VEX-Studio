@@ -1,8 +1,10 @@
 import occtimportjs from 'occt-import-js'
+import { Color } from 'three'
 import { alignSockets, findConnectors, type Connector } from '../../src/core/connectors.ts'
 import type { Part } from '../../src/core/part.ts'
 import { HALF_PITCH, type Mesh } from '../../src/core/shape.ts'
 import { add, anySide, mean, type Vec3 } from '../../src/core/vec.ts'
+import { kitColor } from './colors.ts'
 
 export interface PartEntry {
   id: string
@@ -14,15 +16,19 @@ export interface PartEntry {
   connectors?: Connector[]
   /** Id of a part with the same snap points, for shapes the finder can't read. */
   like?: string
+  /** Colours the CAD has wrong, as { CAD colour: kit colour }. */
+  recolor?: Record<string, string>
 }
 
 type Body = Mesh & { colors: Vec3[] }
 
 const occt = await occtimportjs()
-const GREY: Vec3 = [0.6, 0.6, 0.6]
+const PLAIN = '#cbcbcb'
+/** What the CAD program gives a part that nobody painted. */
+const UNPAINTED = '#cad1ee'
 
 /** Reads each solid body in a STEP file, in millimetres. */
-export function readStep(name: string, step: Uint8Array): Body[] {
+export function readStep(name: string, step: Uint8Array, recolor: Record<string, string> = {}): Body[] {
   const result = occt.ReadStepFile(step, {
     linearUnit: 'millimeter',
     linearDeflectionType: 'absolute_value',
@@ -30,6 +36,11 @@ export function readStep(name: string, step: Uint8Array): Body[] {
     angularDeflection: 0.5,
   })
   if (!result.success || !result.meshes.length) throw new Error(`${name}: not a readable STEP file`)
+  const paint = (cad?: Vec3): Vec3 => {
+    const shown = cad && `#${new Color(...cad).getHexString()}`
+    const color = !shown || shown === UNPAINTED ? (kitColor(name) ?? PLAIN) : recolor[shown]
+    return color ? (new Color(color).toArray() as Vec3) : cad!
+  }
   return result.meshes.map((body) => {
     if (!body.attributes.normal) throw new Error(`${name}: body "${body.name}" has no normals`)
     return {
@@ -37,14 +48,14 @@ export function readStep(name: string, step: Uint8Array): Body[] {
       normals: body.attributes.normal.array,
       indices: body.index.array,
       faces: body.brep_faces,
-      colors: body.brep_faces.map((face) => face.color ?? body.color ?? GREY),
+      colors: body.brep_faces.map((face) => paint(face.color ?? body.color)),
     }
   })
 }
 
 /** Turns one STEP file into a single light mesh with its snap points. */
-export function convertStep({ id, name, wheel, connectors: known }: PartEntry, step: Uint8Array): Part {
-  const bodies = readStep(name, step)
+export function convertStep({ id, name, wheel, connectors: known, recolor }: PartEntry, step: Uint8Array): Part {
+  const bodies = readStep(name, step, recolor)
   const whole: Mesh = { positions: [], normals: [], indices: [], faces: [] }
   const colors: Part['colors'] = []
   for (const body of bodies) {
