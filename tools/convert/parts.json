@@ -1,0 +1,22 @@
+[
+  {"id": "228-2500-003", "name": "1x4 Beam", "file": "VEX-IQ-All-Parts-2024-11-08/1x4 Beam (228-2500-003).step"},
+  {"id": "228-2500-011", "name": "1x12 Beam", "file": "VEX-IQ-All-Parts-2024-11-08/1x12 Beam (228-2500-011).step"},
+  {"id": "228-2500-026", "name": "2x12 Beam", "file": "VEX-IQ-All-Parts-2024-11-08/2x12 Beam (228-2500-026).step"},
+  {"id": "228-2500-060", "name": "1x1 Connector Pin", "file": "VEX-IQ-All-Parts-2024-11-08/1x1 Connector Pin (228-2500-060).step"},
+  {"id": "228-2500-061", "name": "1x2 Connector Pin", "file": "VEX-IQ-All-Parts-2024-11-08/1x2 Connector Pin (228-2500-061).step"},
+  {"id": "228-2500-067", "name": "2x Pitch Standoff", "file": "VEX-IQ-All-Parts-2024-11-08/2x Pitch Standoff (228-2500-067).step"},
+  {"id": "228-2500-134", "name": "2x Wide, 2x2 Corner Connector", "file": "VEX-IQ-All-Parts-2024-11-08/2x Wide, 2x2 Corner Connector (228-2500-134).step"},
+  {"id": "228-2500-2238", "name": "4x Pitch Motor Shaft", "file": "VEX-IQ-All-Parts-2024-11-08/4x Pitch Motor Shaft (228-2500-2238).step"},
+  {"id": "228-2500-143", "name": "Rubber Shaft Collar", "file": "VEX-IQ-All-Parts-2024-11-08/Rubber Shaft Collar (228-2500-143).step"},
+  {"id": "228-2500-208", "name": "Small Wheel Hub (44 mm)", "file": "VEX-IQ-All-Parts-2024-11-08/Small Wheel Hub (44 mm) (228-2500-208).step"},
+  {"id": "228-2500-209", "name": "Tire (200 mm Travel)", "file": "VEX-IQ-All-Parts-2024-11-08/Tire (200 mm Travel) (228-2500-209).step"},
+  {"id": "228-2540", "name": "Robot Brain", "file": "VEX-IQ-All-Control-STEP/228-2540 VEX IQ Robot Brain/228-2540.STEP"},
+  {"id": "228-2604", "name": "Robot Battery", "file": "VEX-IQ-All-Control-STEP/228-2604 VEX IQ Robot Battery/228-2604.STEP"},
+  {"id": "228-2621", "name": "900 MHz Radio", "file": "VEX-IQ-All-Control-STEP/228-2621 VEX IQ 900 MHz Radio/228-2621.STEP"},
+  {"id": "228-2560", "name": "Smart Motor", "file": "VEX-IQ-All-Control-STEP/228 2560 VEX IQ Smart Motor/228-2560.STEP"},
+  {"id": "228-2677", "name": "Bumper Switch", "file": "VEX-IQ-All-Control-STEP/228-2677 VEX IQ Bumper Switch/228-2677.STEP"},
+  {"id": "228-3010", "name": "Touch LED", "file": "VEX-IQ-All-Control-STEP/228-3010 VEX IQ Touch Sensor/228-3010.STEP"},
+  {"id": "228-3011", "name": "Distance Sensor", "file": "VEX-IQ-All-Control-STEP/228-3011 VEX IQ Distance Sensor/228-3011.STEP"},
+  {"id": "228-3012", "name": "Color Sensor", "file": "VEX-IQ-All-Control-STEP/228-3012 VEX IQ Color Sensor/228-3012.STEP"},
+  {"id": "228-3014", "name": "Gyro Sensor", "file": "VEX-IQ-All-Control-STEP/228-3014 VEX IQ Gyro Sensor/228-3014.STEP"}
+]

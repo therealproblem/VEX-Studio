@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.DS_Store
+.claude/settings.local.json
+# VEX CAD and anything converted from it: no clear right to redistribute
+CAD/
+vex-cad/
+*.[sS][tT][eE][pP]
+*.zip

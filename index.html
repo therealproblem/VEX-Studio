@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Brick studio for VEX IQ (unofficial)</title>
+    <link rel="stylesheet" href="/src/app/style.css" />
+  </head>
+  <body>
+    <aside>
+      <h1>Brick studio <small>for VEX IQ, unofficial</small></h1>
+      <label><input type="checkbox" id="show-holes" checked /> Show detected holes</label>
+      <ul id="parts"></ul>
+      <dl id="details" aria-live="polite"></dl>
+      <p class="note">Floor squares are 12.7 mm.</p>
+    </aside>
+    <canvas id="view" aria-label="3D view of the parts"></canvas>
+    <script type="module" src="/src/app/main.ts"></script>
+  </body>
+</html>
