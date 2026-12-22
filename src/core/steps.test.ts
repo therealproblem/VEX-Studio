@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { Connector } from './connectors.ts'
-import { movedBy, planSplit } from './explode.ts'
+import { guideLines, movedBy, planSplit } from './explode.ts'
 import type { Part } from './part.ts'
 import type { PlacedPart } from './project.ts'
 import { findJoints, inWorld, join } from './snap.ts'
@@ -187,4 +187,14 @@ test('a closed hole only lets go on its open side', () => {
   const parts = [put(1, 'cup'), put(2, 'pin', [0, 0, 3.175])]
   const plan = planSteps(parts, library)
   expect(plan.steps[1].parts[0]).toMatchObject({ id: 2, off: { dir: [0, 0, 1] } })
+})
+
+test('guide lines join what was pulled apart, straight along the joint', () => {
+  const parts = new Map([put(1, 'beam'), put(2, 'pin', [0, 0, 3.175])].map((p) => [p.id, p]))
+  const joints = findJoints([...parts.values()], library)
+  expect(joints).toHaveLength(1)
+  const lines = (by: Vec3) => guideLines(joints, parts, new Map([[1, [0, 0, 0]], [2, by]]), library)
+  expect(lines([0, 0, 0])).toEqual([])
+  expect(lines([0, 0, 20])).toEqual([[[0, 0, 20], [0, 0, 0]]])
+  expect(lines([20, 0, 20])).toEqual([])
 })

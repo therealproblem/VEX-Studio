@@ -1,9 +1,9 @@
 import { CLEARANCE, spanAlong, type Move } from './blocking.ts'
 import type { Part } from './part.ts'
 import type { PlacedPart } from './project.ts'
-import { findJoints } from './snap.ts'
+import { findJoints, inWorld, type Joint } from './snap.ts'
 import type { Step } from './steps.ts'
-import { add, dot, times, type Vec3 } from './vec.ts'
+import { add, cross, dot, length, times, type Vec3 } from './vec.ts'
 
 /** Space left between parts that would otherwise end up inside each other. Millimetres. */
 const GAP = 3
@@ -93,4 +93,18 @@ export function movedBy(moves: Moves, ids: Iterable<number>, last: number, amoun
   const moving = [...new Set(lists.flatMap(([, list]) => list.map((m) => m.step)))].sort((a, b) => b - a)
   const progress = new Map(moving.map((step, turn) => [step, Math.min(1, Math.max(0, amount * moving.length - turn))]))
   return new Map(lists.map(([id, list]) => [id, list.reduce<Vec3>((sum, m) => add(sum, m.by, progress.get(m.step)!), [0, 0, 0])]))
+}
+
+/** Lines between joints that have been pulled apart, from one half to the other. `parts` are where they are when built. */
+export function guideLines(joints: Joint[], parts: Map<number, PlacedPart>, moved: Map<number, Vec3>, library: Map<string, Part>): [Vec3, Vec3][] {
+  return joints.flatMap(({ male, female }): [Vec3, Vec3][] => {
+    const [from, to] = [moved.get(male[0]), moved.get(female[0])]
+    if (!from || !to) return []
+    const placed = parts.get(male[0])!
+    const { at, dir } = inWorld(library.get(placed.part)!.connectors[male[1]], placed)
+    const gap = add(to, from, -1)
+    // A part held in two places may have moved sideways from one of them. A slanted line would only confuse.
+    if (length(gap) < 1 || length(cross(gap, dir)) > 0.1) return []
+    return [[add(at, from), add(at, to)]]
+  })
 }

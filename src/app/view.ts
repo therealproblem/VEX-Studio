@@ -1,9 +1,11 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import type { Part } from '../core/part.ts'
 import type { PlacedPart } from '../core/project.ts'
 import { PITCH } from '../core/shape.ts'
 import type { Vec3 } from '../core/vec.ts'
+import { createDrawing, drawnMaterial, isDrawn, MARK, markOf, type Style } from './drawing.ts'
 
 const FLOOR_SQUARES = 60
 
@@ -36,10 +38,12 @@ function buildLayers(part: Part): Layer[] {
 }
 
 function addLights(scene: THREE.Scene) {
-  scene.add(new THREE.HemisphereLight('#ffffff', '#9aa3b2', 2.2))
+  const sky = new THREE.HemisphereLight('#ffffff', '#9aa3b2', 2.2)
+  scene.add(sky)
   const sun = new THREE.DirectionalLight('#ffffff', 1.8)
   sun.position.set(1, 2, 1.5)
   scene.add(sun)
+  return { sky, sun }
 }
 
 const matrixOf = ({ position, rotation }: PlacedPart) =>
@@ -49,10 +53,11 @@ export type View = ReturnType<typeof createView>
 
 export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
+  renderer.setClearColor(0, 0)
   const scene = new THREE.Scene()
-  scene.background = new THREE.Color('#f4f5f7')
-  addLights(scene)
+  const backdrop = new THREE.Color('#f4f5f7')
+  const studio = new THREE.Color('#cfd4db') // dark enough for white parts to stand out
+  const { sky, sun } = addLights(scene)
   const floor = new THREE.GridHelper(FLOOR_SQUARES * PITCH, FLOOR_SQUARES, '#b9c0cb', '#dde1e7')
   floor.position.y = -0.1
   scene.add(floor)
@@ -63,13 +68,17 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
 
   /** Draws one frame soon, only when something changed, so an idle page costs nothing. */
+  const draw = createDrawing(renderer)
+  let style: Style = 'standard'
+  let hasNew = false
   let queued = false
   function redraw() {
     if (queued) return
     queued = true
     requestAnimationFrame(() => {
       queued = false
-      renderer.render(scene, camera)
+      if (isDrawn(style)) draw(scene, camera, controls.target, style, hasNew)
+      else renderer.render(scene, camera)
     })
   }
   controls.addEventListener('change', redraw)
@@ -84,6 +93,12 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
 
   /** Each shape is stored once and drawn in one go for all its copies. */
   const batches = new Map<string, { layers: Layer[]; meshes: THREE.InstancedMesh[]; room: number; ids: number[] }>()
+  const materialOf = (color: THREE.ColorRepresentation) =>
+    isDrawn(style)
+      ? drawnMaterial(color)
+      : style === 'realistic'
+        ? new THREE.MeshPhysicalMaterial({ color, roughness: 0.42, clearcoat: 0.35, clearcoatRoughness: 0.25 })
+        : new THREE.MeshStandardMaterial({ color, roughness: 0.6 })
 
   function grow(id: string, needed: number) {
     const batch = batches.get(id) ?? { layers: buildLayers(library.get(id)!), meshes: [], room: 0, ids: [] }
@@ -95,9 +110,10 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
       ;(mesh.material as THREE.Material).dispose()
     }
     batch.room = Math.max(8, needed * 2)
+    const marks = new THREE.InstancedBufferAttribute(new Float32Array(batch.room * 2), 2)
     batch.meshes = batch.layers.map(({ geometry, color }, i) => {
-      const material = new THREE.MeshStandardMaterial({ color: i ? color : '#ffffff', roughness: 0.6 })
-      const mesh = new THREE.InstancedMesh(geometry, material, batch.room)
+      geometry.setAttribute(MARK, marks)
+      const mesh = new THREE.InstancedMesh(geometry, materialOf(i ? color : '#ffffff'), batch.room)
       mesh.userData.part = id
       scene.add(mesh)
       return mesh
@@ -117,8 +133,34 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   marker.renderOrder = 1
   scene.add(marker)
 
-  /** Shows these parts, outlines the selected ones, and marks where a carried part has snapped. */
-  function show(parts: PlacedPart[], selected: Set<number>, snappedAt: Vec3 | null) {
+  const guides = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.4, 0.4, 1, 8), drawnMaterial('#e0127c', true), 0)
+  guides.geometry.setAttribute(MARK, new THREE.InstancedBufferAttribute(new Float32Array(2), 2, false, 1e9)) // the same for all
+  scene.add(guides)
+
+  function showGuides(lines: [Vec3, Vec3][]) {
+    if (guides.instanceMatrix.count < lines.length) {
+      guides.dispose()
+      guides.instanceMatrix = new THREE.InstancedBufferAttribute(new Float32Array(lines.length * 2 * 16), 16)
+    }
+    lines.forEach(([from, to], i) => {
+      const [a, b] = [new THREE.Vector3(...from), new THREE.Vector3(...to)]
+      const along = b.clone().sub(a)
+      const length = along.length()
+      const turn = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), along.normalize())
+      guides.setMatrixAt(i, new THREE.Matrix4().compose(a.add(b).multiplyScalar(0.5), turn, new THREE.Vector3(1, length, 1)))
+    })
+    guides.count = lines.length
+    guides.instanceMatrix.needsUpdate = true
+    guides.computeBoundingSphere()
+  }
+
+  /**
+   * Shows these parts, outlines the selected ones, and marks where a carried part has snapped.
+   * `lines` show where parts go. Only the drawn styles have them.
+   */
+  function show(parts: PlacedPart[], selected: Set<number>, snappedAt: Vec3 | null, lines: [Vec3, Vec3][] = []) {
+    hasNew = parts.some((p) => selected.has(p.id))
+    showGuides(isDrawn(style) ? lines : [])
     const byShape = Map.groupBy(
       parts.filter((p) => library.has(p.part)),
       (p) => p.part,
@@ -130,8 +172,10 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
       placed.forEach((p, i) => {
         const matrix = matrixOf(p)
         for (const mesh of batch.meshes) mesh.setMatrixAt(i, matrix)
+        batch.layers[0].geometry.getAttribute(MARK).setXY(i, markOf(p.id), Number(selected.has(p.id)))
         batch.meshes[0].setColorAt(i, p.color ? new THREE.Color(p.color) : batch.layers[0].color)
       })
+      batch.layers[0].geometry.getAttribute(MARK).needsUpdate = true
       for (const mesh of batch.meshes) {
         mesh.count = placed.length
         mesh.instanceMatrix.needsUpdate = true
@@ -144,7 +188,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     const point = new THREE.Vector3()
     for (const p of parts) {
       const shape = library.get(p.part)
-      if (!shape || !selected.has(p.id)) continue
+      if (isDrawn(style) || !shape || !selected.has(p.id)) continue
       const box = new THREE.Box3(new THREE.Vector3(...shape.box[0]), new THREE.Vector3(...shape.box[1])).expandByScalar(0.4)
       const [size, center] = [box.getSize(new THREE.Vector3()), box.getCenter(new THREE.Vector3())]
       const matrix = matrixOf(p)
@@ -235,7 +279,35 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     redraw()
   }
 
-  return { show, pick, onLevel, project, canSee, lookFrom, screenAxes, fit, showFloor, controls }
+  /** What the realistic style reflects. Made the first time it is needed. */
+  let room: THREE.Texture | null = null
+  /** Changes how everything is drawn. Call `show` afterwards. */
+  function setStyle(next: Style) {
+    style = next
+    const isRealistic = style === 'realistic'
+    if (isRealistic && !room) {
+      const maker = new THREE.PMREMGenerator(renderer)
+      room = maker.fromScene(new RoomEnvironment(), 0.04).texture
+      maker.dispose()
+    }
+    scene.environment = isRealistic ? room : null
+    scene.environmentIntensity = 0.3
+    sun.intensity = isRealistic ? 1.5 : 1.8
+    sky.visible = !isRealistic
+    scene.background = isDrawn(style) ? null : isRealistic ? studio : backdrop
+    outline.visible = !isDrawn(style) // the drawn styles outline new parts themselves
+    // Drawn lines have no smoothing of their own, so they are drawn larger and shrunk by the browser.
+    renderer.setPixelRatio(isDrawn(style) ? Math.min(devicePixelRatio + 1, 3) : Math.min(devicePixelRatio, 1.5))
+    for (const { layers, meshes } of batches.values())
+      meshes.forEach((mesh, i) => {
+        ;(mesh.material as THREE.Material).dispose()
+        mesh.material = materialOf(i ? layers[i].color : '#ffffff')
+      })
+    redraw()
+  }
+  setStyle('standard')
+
+  return { show, setStyle, pick, onLevel, project, canSee, lookFrom, screenAxes, fit, showFloor, controls }
 }
 
 /** Draws a small picture of each part for the palette. */

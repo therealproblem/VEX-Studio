@@ -87,3 +87,25 @@ test('overlapping parts are reported instead of guessed at', async ({ page }) =>
   await button(page, 'Steps').click()
   await expect(page.locator('#problems')).toHaveText('Nothing here yet. Build something first.')
 })
+
+test('the steps can be drawn in different styles', async ({ page }, info) => {
+  const errors: string[] = []
+  page.on('console', (m) => (m.type() === 'error' || m.text().includes('GL_INVALID')) && errors.push(m.text()))
+  await openProject(page, await drivetrain())
+  const view = page.locator('#view')
+  const building = await view.screenshot()
+  await button(page, 'Steps').click()
+  await rows(page).nth(9).click()
+  await slide(page, 120)
+  const seen = new Set<string>()
+  for (const style of ['standard', 'instructions', 'realistic', 'blueprint']) {
+    await page.getByLabel('Style').selectOption(style)
+    seen.add((await view.screenshot({ path: info.outputPath(`${style}.png`) })).toString('base64'))
+  }
+  expect(seen.size).toBe(4)
+
+  // Building always looks the same.
+  await button(page, 'Build').click()
+  expect((await view.screenshot()).equals(building)).toBe(true)
+  expect(errors).toEqual([])
+})

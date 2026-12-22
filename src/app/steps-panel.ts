@@ -1,8 +1,10 @@
-import { movedBy } from '../core/explode.ts'
+import { guideLines, movedBy } from '../core/explode.ts'
 import type { Part } from '../core/part.ts'
 import type { PlacedPart, Project } from '../core/project.ts'
+import { findJoints, type Joint } from '../core/snap.ts'
 import { builtBy } from '../core/steps.ts'
 import { add } from '../core/vec.ts'
+import type { Style } from './drawing.ts'
 import type { StepsAnswer, StepsRequest } from './steps.worker.ts'
 import type { View } from './view.ts'
 
@@ -10,6 +12,7 @@ import type { View } from './view.ts'
 export function createStepsPanel(view: View, library: Map<string, Part>, pictures: Map<string, string>) {
   const panel = document.getElementById('steps-panel')!
   const slider = document.getElementById('split') as HTMLInputElement
+  const stylePicker = document.getElementById('style') as HTMLSelectElement
   const list = document.getElementById('steps')!
   const notice = document.getElementById('problems')!
 
@@ -17,14 +20,17 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
   let project: Project | null = null
   let answer: StepsAnswer | null = null
   let parts = new Map<number, PlacedPart>()
+  let joints: Joint[] = []
   /** Which step is on show, or null for the whole robot. */
   let chosen: number | null = null
 
+  /** How far parts have moved for the chosen step and slider. */
+  const movedNow = (ids: Iterable<number>) =>
+    movedBy(answer!.moves, ids, chosen ?? answer!.plan.steps.length - 1, slider.valueAsNumber / Number(slider.max))
+
   /** Parts as they stand for the chosen step and slider. */
   function shown(ids: Iterable<number>): PlacedPart[] {
-    const last = chosen ?? answer!.plan.steps.length - 1
-    const moved = movedBy(answer!.moves, ids, last, slider.valueAsNumber / Number(slider.max))
-    return [...moved].map(([id, by]) => ({ ...parts.get(id)!, position: add(parts.get(id)!.position, by) }))
+    return [...movedNow(ids)].map(([id, by]) => ({ ...parts.get(id)!, position: add(parts.get(id)!.position, by) }))
   }
 
   function render() {
@@ -34,7 +40,8 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
     const { steps, stuck } = answer.plan
     const step = chosen === null ? null : steps[chosen]
     const fresh = step ? (step.joins ? builtBy(steps, steps.findLastIndex((s) => s.piece === step.joins!.piece)) : step.parts.map((p) => p.id)) : stuck
-    view.show(shown(chosen === null ? parts.keys() : builtBy(steps, chosen)), new Set(fresh), null)
+    const ids = [...(chosen === null ? parts.keys() : builtBy(steps, chosen))]
+    view.show(shown(ids), new Set(fresh), null, guideLines(joints, parts, movedNow(ids), library))
   }
 
   function choose(step: number | null) {
@@ -89,6 +96,7 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
 
   function open(next: Project) {
     panel.hidden = false
+    view.setStyle(stylePicker.value as Style)
     if (project === next) return render() // nothing changed, so keep the steps and the place in them
     project = next
     answer = null
@@ -98,6 +106,7 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
     list.replaceChildren()
     // Parts missing from the library can't be drawn or planned.
     parts = new Map(next.parts.filter((p) => library.has(p.part)).map((p) => [p.id, p]))
+    joints = findJoints([...parts.values()], library)
     notice.textContent = parts.size ? 'Working out the steps…' : 'Nothing here yet. Build something first.'
     render()
     if (!parts.size) return
@@ -126,6 +135,10 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
     worker = null
   }
 
+  stylePicker.addEventListener('change', () => {
+    view.setStyle(stylePicker.value as Style)
+    render()
+  })
   slider.addEventListener('input', () => {
     render()
     if (answer) view.fit(shown(parts.keys()))
@@ -133,7 +146,10 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
 
   return {
     open,
-    close: () => (panel.hidden = true),
+    close() {
+      panel.hidden = true
+      view.setStyle('standard')
+    },
     isOpen: () => !panel.hidden,
     /** Moves to the next or previous step. Before the first comes the whole robot. */
     go(by: 1 | -1) {
