@@ -1,4 +1,5 @@
-import type { Quat, Vec3 } from './vec.ts'
+import { areSound, dropFromSteps } from './edit-steps.ts'
+import { distance, type Quat, type Vec3 } from './vec.ts'
 
 export interface Pose {
   position: Vec3
@@ -13,10 +14,31 @@ export interface PlacedPart extends Pose {
   color?: string
 }
 
+/** Where a step is looked at from, and how wide the view was for its height. */
+export interface Camera {
+  position: Vec3
+  target: Vec3
+  aspect: number
+}
+
+export interface Step {
+  /** 0 is the robot. Other numbers are smaller pieces, built on their own and then joined on. */
+  piece: number
+  /** The new parts, in the order they go on. */
+  parts: number[]
+  /** Instead of new parts: joins this finished piece on. */
+  joins?: number
+  name?: string
+  /** Left out while the app picks the view. */
+  camera?: Camera
+}
+
 export interface Project {
   version: 1
   kit: 'vexiq'
   parts: PlacedPart[]
+  /** The build steps, once the user has changed them. Until then they are worked out from the parts. */
+  steps?: Step[]
 }
 
 export const EMPTY: Project = { version: 1, kit: 'vexiq', parts: [] }
@@ -34,10 +56,14 @@ export function putParts(project: Project, parts: PlacedPart[]): Project {
   return { ...project, parts: [...kept, ...incoming.values()] }
 }
 
-export const removeParts = (project: Project, ids: Set<number>): Project => ({
-  ...project,
-  parts: project.parts.filter((p) => !ids.has(p.id)),
-})
+export function removeParts({ steps, ...project }: Project, ids: Set<number>): Project {
+  // Ids are used again, so the steps must not remember a part that is gone.
+  const kept = steps && dropFromSteps(steps, ids)
+  return { ...project, parts: project.parts.filter((p) => !ids.has(p.id)), ...(kept?.length && { steps: kept }) }
+}
+
+/** Groups parts that look the same: same shape, same colour. */
+export const alike = (parts: PlacedPart[]): PlacedPart[][] => [...Map.groupBy(parts, (p) => `${p.part} ${p.color ?? ''}`).values()]
 
 /** Reads a saved project. Throws a message fit to show the user if anything in it is wrong. */
 export function parseProject(text: string): Project {
@@ -66,7 +92,31 @@ export function parseProject(text: string): Project {
     ids.add(p.id)
     return { id: p.id, part: p.part, position: p.position, rotation: p.rotation, ...(p.color && { color: p.color }) }
   })
-  return { ...EMPTY, parts }
+  if (data.steps === undefined) return { ...EMPTY, parts }
+
+  const damaged = new Error('The build steps in this file are damaged, so the project was not opened.')
+  if (!Array.isArray(data.steps)) throw damaged
+  const steps = data.steps.map((s: any): Step => {
+    const { piece, parts, joins, name, camera } = s ?? {}
+    const ok =
+      Number.isSafeInteger(piece) &&
+      piece >= 0 &&
+      Array.isArray(parts) &&
+      (joins === undefined || Number.isSafeInteger(joins)) &&
+      (name === undefined || typeof name === 'string') &&
+      (camera === undefined ||
+        (numbers(camera?.position, 3) && numbers(camera.target, 3) && numbers([camera.aspect], 1) && camera.aspect > 0 && distance(camera.position, camera.target) > 1))
+    if (!ok) throw damaged
+    return {
+      piece,
+      parts,
+      ...(joins !== undefined && { joins }),
+      ...(name && { name }),
+      ...(camera && { camera: { position: camera.position, target: camera.target, aspect: camera.aspect } }),
+    }
+  })
+  if (!areSound(steps, ids)) throw damaged
+  return { ...EMPTY, parts, steps }
 }
 
 export interface History {

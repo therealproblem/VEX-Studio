@@ -20,8 +20,8 @@ describe.skipIf(!existsSync(`${folder}/index.json`))('steps for the real drivetr
   test('both sides are built together, in an order a person would use', () => {
     const { steps, stuck, loose } = planSteps(parts, library)
     expect([stuck, loose]).toEqual([[], []])
-    expect(steps.flatMap((s) => s.parts.map((p) => p.id)).sort((a, b) => a - b)).toEqual(parts.map((p) => p.id))
-    expect(steps.map((s) => `${s.parts.length} ${nameOf(s.parts[0].id)}`)).toEqual([
+    expect(steps.flatMap((s) => s.parts).sort((a, b) => a - b)).toEqual(parts.map((p) => p.id))
+    expect(steps.map((s) => `${s.parts.length} ${nameOf(s.parts[0])}`)).toEqual([
       '1 2x12 Beam',
       '4 1x1 Connector Pin',
       '2 2x Wide, 2x2 Corner Connector',
@@ -37,7 +37,7 @@ describe.skipIf(!existsSync(`${folder}/index.json`))('steps for the real drivetr
 
   /** Checked with rays through the real triangles, which shares no code with the planner's grid. */
   test('no part passes through one that is still in place while it comes apart', () => {
-    const { steps } = planSteps(parts, library)
+    const { steps, partsOff } = planSteps(parts, library)
     const joints = findJoints(parts, library)
     const cornersOf = (id: number) => {
       const { positions } = library.get(byId.get(id)!.part)!
@@ -47,7 +47,8 @@ describe.skipIf(!existsSync(`${folder}/index.json`))('steps for the real drivetr
     const placed: number[] = []
     let rays = 0
     for (const step of steps) {
-      for (const { id, off } of step.parts) {
+      for (const id of step.parts) {
+        const off = partsOff.get(id)
         if (!off) continue
         const reach = Math.min(off.room, 1e4)
         const points = cornersOf(id).filter((_, i) => i % 23 === 0)
@@ -75,15 +76,15 @@ describe.skipIf(!existsSync(`${folder}/index.json`))('steps for the real drivetr
           }
         }
       }
-      placed.push(...step.parts.map((p) => p.id))
+      placed.push(...step.parts)
     }
     expect(rays).toBeGreaterThan(200)
   }, 60_000)
 
   test('split apart, every part ends up clear of the others, and at 0 nothing has moved', () => {
-    const { steps } = planSteps(parts, library)
-    const moves = planSplit(steps, parts, library)
-    const at = (amount: number) => movedBy(moves, byId.keys(), steps.length - 1, amount)
+    const plan = planSteps(parts, library)
+    const moves = planSplit(plan, parts, library)
+    const at = (amount: number) => movedBy(moves, byId.keys(), plan.steps.length - 1, amount)
     for (const by of at(0).values()) expect(by).toEqual([0, 0, 0])
     const apart = at(1)
     const boxes = parts.map((p) => {

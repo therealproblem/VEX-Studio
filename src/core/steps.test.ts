@@ -4,7 +4,8 @@ import { guideLines, movedBy, planSplit } from './explode.ts'
 import type { Part } from './part.ts'
 import type { PlacedPart } from './project.ts'
 import { findJoints, inWorld, join } from './snap.ts'
-import { builtBy, planSteps, type Plan } from './steps.ts'
+import { mergeStep, moveStep, splitStep } from './edit-steps.ts'
+import { builtBy, checkSteps, planSteps, type Plan } from './steps.ts'
 import { add, dot, NO_TURN, rotate, times, type Vec3 } from './vec.ts'
 
 /** Lowest and highest corner. */
@@ -61,13 +62,13 @@ function check(parts: PlacedPart[], plan: Plan) {
       if (!((male[0] === a && female[0] === b) || (male[0] === b && female[0] === a))) return false
       return Math.abs(dot(inWorld(library.get(byId.get(male[0])!.part)!.connectors[male[1]], byId.get(male[0])!).dir, dir)) > 0.999
     })
-  expect(plan.steps.flatMap((s) => s.parts.map((p) => p.id)).sort((a, b) => a - b)).toEqual(parts.map((p) => p.id).sort((a, b) => a - b))
+  expect(plan.steps.flatMap((s) => s.parts).sort((a, b) => a - b)).toEqual(parts.map((p) => p.id).sort((a, b) => a - b))
 
   const built = new Map<number, Set<number>>()
   for (const step of plan.steps) {
     const placed = built.get(step.piece) ?? new Set()
     built.set(step.piece, placed)
-    const arriving = step.joins ? [{ ids: [...built.get(step.joins.piece)!], off: step.joins.off }] : step.parts.map((p) => ({ ids: [p.id], off: p.off }))
+    const arriving = step.joins ? [{ ids: [...built.get(step.joins)!], off: plan.piecesOff.get(step.joins) }] : step.parts.map((id) => ({ ids: [id], off: plan.partsOff.get(id) }))
     for (const { ids, off } of arriving) {
       if (!off) continue
       for (const id of ids) {
@@ -86,14 +87,14 @@ function check(parts: PlacedPart[], plan: Plan) {
   }
 }
 
-const stepIds = (plan: Plan) => plan.steps.map((s) => (s.joins ? `join ${s.joins.piece}` : s.parts.map((p) => p.id).join()))
+const stepIds = (plan: Plan) => plan.steps.map((s) => (s.joins ? `join ${s.joins}` : s.parts.join()))
 
 test('stacks beams and pins from the middle outwards, matching parts together', () => {
   const parts = [put(1, 'beam'), put(2, 'pin', [0, 0, 3.175]), put(3, 'pin', [25.4, 0, 3.175]), put(4, 'pin', [12.7, 0, -3.175]), put(5, 'beam', [0, 0, 6.35])]
   const plan = planSteps(parts, library)
   check(parts, plan)
   expect(stepIds(plan)).toEqual(['1', '2,3,4', '5'])
-  expect(plan.steps[2].parts[0].off).toMatchObject({ dir: [0, 0, 1], room: Infinity })
+  expect(plan.partsOff.get(5)).toMatchObject({ dir: [0, 0, 1], room: Infinity })
   expect(plan).toMatchObject({ stuck: [], loose: [] })
 })
 
@@ -104,6 +105,7 @@ test('200 random models: every part once, nothing passes through anything, every
     return seed % below
   }
   let planned = 0
+  let extended = 0
   for (let model = 0; model < 200; model++) {
     const parts = [put(1, 'beam')]
     for (let tries = 0; tries < 60 && parts.length < 14; tries++) {
@@ -128,14 +130,29 @@ test('200 random models: every part once, nothing passes through anything, every
 
     // The slider: nothing has moved at the start, and parts only leave once everything added after them has.
     const last = plan.steps.length - 1
-    const moves = planSplit(plan.steps, parts, library)
+    const moves = planSplit(plan, parts, library)
     const ids = parts.map((p) => p.id)
     for (const by of movedBy(moves, ids, last, 0).values()) expect(by).toEqual([0, 0, 0])
-    const early = new Set(plan.steps.slice(0, Math.ceil(plan.steps.length / 2)).flatMap((s) => s.parts.map((p) => p.id)))
+    const early = new Set(plan.steps.slice(0, Math.ceil(plan.steps.length / 2)).flatMap((s) => s.parts))
     if (!plan.steps.some((s) => s.joins)) for (const [id, by] of movedBy(moves, ids, last, 1 / plan.steps.length)) if (early.has(id) && last > 1) expect(by).toEqual([0, 0, 0])
     for (const by of movedBy(moves, ids, last, 1).values()) expect(by.every(Number.isFinite)).toBe(true)
+
+    // Checking steps nobody changed finds nothing wrong with them.
+    if (plan.stuck.length) continue
+    const same = checkSteps(plan.steps, parts, library)
+    check(parts, same)
+    expect(same).toMatchObject({ steps: plan.steps, blocked: new Map(), floating: new Map(), loose: plan.loose })
+
+    // Building on after changing the steps: the parts were placed in order of id, so the last few can go on last.
+    const before = parts.slice(0, -3)
+    const more = checkSteps(planSteps(before, library).steps, parts, library)
+    expect(more.steps.flatMap((s) => s.parts).sort((a, b) => a - b)).toEqual(ids)
+    if (more.blocked.size + more.floating.size) continue
+    check(parts, more)
+    extended++
   }
   expect(planned).toBeGreaterThan(190)
+  expect(extended).toBeGreaterThan(150)
 })
 
 test('locked halves are built as separate pieces, then joined', () => {
@@ -153,12 +170,18 @@ test('locked halves are built as separate pieces, then joined', () => {
   expect(plan.steps.filter((s) => s.joins)).toHaveLength(1)
   expect(new Set(plan.steps.map((s) => s.piece))).toEqual(new Set([0, 1]))
 
+  // A piece's own steps can't go after it is joined on, and it can't be merged into the robot's steps.
+  const joined = plan.steps.length - 1
+  expect(checkSteps(plan.steps, parts, library)).toMatchObject({ blocked: new Map(), floating: new Map() })
+  expect(moveStep(plan.steps, joined, -1)).toBeNull()
+  expect(mergeStep(plan.steps, joined)).toBeNull()
+
   // The joined piece leaves first and in one go, and is shown on its own while it is being built.
   const last = plan.steps.length - 1
   expect(plan.steps[last].joins).toBeDefined()
   const piece = builtBy(plan.steps, last - 1)
   expect(piece.size).toBe(2)
-  const moved = movedBy(planSplit(plan.steps, parts, library), [1, 2, 3, 4], last, 1 / 3)
+  const moved = movedBy(planSplit(plan, parts, library), [1, 2, 3, 4], last, 1 / 3)
   const [a, b] = [...piece].map((id) => moved.get(id)!)
   expect(a).toEqual(b)
   expect(Math.abs(a[0])).toBeGreaterThan(10)
@@ -179,14 +202,16 @@ test('parts joined to nothing come last and are reported', () => {
   check(parts, plan)
   expect(plan.loose).toEqual([1])
   expect(stepIds(plan)).toEqual(['2', '3', '1'])
-  expect(planSteps([], library)).toEqual({ steps: [], stuck: [], loose: [] })
+  expect(planSteps([], library)).toMatchObject({ steps: [], stuck: [], loose: [] })
+  expect(checkSteps([], [], library)).toMatchObject({ steps: [], stuck: [], loose: [] })
 })
 
 test('a closed hole only lets go on its open side', () => {
   define('cup', [[[-6, -6, -4], [6, 6, 2.25]]], [{ ...hole([0, 0, 0]), through: false }])
   const parts = [put(1, 'cup'), put(2, 'pin', [0, 0, 3.175])]
   const plan = planSteps(parts, library)
-  expect(plan.steps[1].parts[0]).toMatchObject({ id: 2, off: { dir: [0, 0, 1] } })
+  expect(plan.steps[1].parts).toEqual([2])
+  expect(plan.partsOff.get(2)).toMatchObject({ dir: [0, 0, 1] })
 })
 
 test('guide lines join what was pulled apart, straight along the joint', () => {
@@ -197,4 +222,43 @@ test('guide lines join what was pulled apart, straight along the joint', () => {
   expect(lines([0, 0, 0])).toEqual([])
   expect(lines([0, 0, 20])).toEqual([[[0, 0, 20], [0, 0, 0]]])
   expect(lines([20, 0, 20])).toEqual([])
+})
+
+/** 1 beam, 2 and 3 pins in it, 4 beam on those pins, 5 pin in the outside of 4. */
+const stack = [put(1, 'beam'), put(2, 'pin', [0, 0, 3.175]), put(3, 'pin', [25.4, 0, 3.175]), put(4, 'beam', [0, 0, 6.35]), put(5, 'pin', [12.7, 0, 9.525])]
+const steps = (...parts: number[][]) => parts.map((ids) => ({ piece: 0, parts: ids }))
+
+test('changed steps: says which parts are blocked or have nothing to hold on to', () => {
+  const fine = checkSteps(steps([1], [2, 3], [4], [5]), stack, library)
+  expect(fine).toMatchObject({ blocked: new Map(), floating: new Map() })
+  check(stack, fine)
+  // The pins can't get in once a beam is on either side of them. Until they are, the second beam holds on to nothing.
+  const wrong = checkSteps(steps([1], [4], [2, 3], [5]), stack, library)
+  expect(wrong).toMatchObject({ blocked: new Map([[2, [3, 2]]]), floating: new Map([[1, [4]]]) })
+  // Everything in one step works, because parts go on in the order listed.
+  const all = checkSteps(steps([1, 2, 3, 4, 5]), stack, library)
+  expect(all).toMatchObject({ blocked: new Map(), floating: new Map() })
+  expect([...all.partsOff.keys()].sort()).toEqual([2, 3, 4, 5])
+})
+
+test('changed steps: parts placed later go last, and parts that are gone are left out', () => {
+  const plan = checkSteps([{ piece: 0, parts: [1], name: 'Base' }, { piece: 0, parts: [2] }], stack, library)
+  expect(stepIds(plan)).toEqual(['1', '2', '3', '4', '5'])
+  expect(plan.steps[0].name).toBe('Base')
+  expect(plan.blocked.size + plan.floating.size).toBe(0)
+  expect(stepIds(checkSteps(steps([1], [2, 3], [4], [5]), [...stack.slice(0, 4), { ...stack[4], part: 'unknown' }], library))).toEqual(['1', '2,3', '4'])
+})
+
+test('steps can be moved, merged and split', () => {
+  const list = [{ piece: 0, parts: [1], name: 'Base' }, { piece: 0, parts: [2, 3] }, { piece: 0, parts: [4], name: 'Top' }]
+  expect(moveStep(list, 2, -1)!.map((s) => s.parts)).toEqual([[1], [4], [2, 3]])
+  expect(moveStep(list, 0, -1)).toBeNull()
+  expect(moveStep(list, 2, 1)).toBeNull()
+  expect(mergeStep(list, 1)![0]).toEqual({ piece: 0, parts: [1, 2, 3], name: 'Base' })
+  expect(mergeStep(list, 2)![1]).toEqual({ piece: 0, parts: [2, 3, 4], name: 'Top' })
+  expect(mergeStep(list, 0)).toBeNull()
+  expect(splitStep(list, 1, new Set([3]))!.map((s) => s.parts)).toEqual([[1], [2], [3], [4]])
+  expect(splitStep(list, 1, new Set([2, 3]))).toBeNull()
+  expect(splitStep(list, 1, new Set())).toBeNull()
+  expect(list).toHaveLength(3)
 })

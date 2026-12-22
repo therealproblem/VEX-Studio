@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo, type History, type PlacedPart } from './project.ts'
+import { commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo, type History, type PlacedPart, type Step } from './project.ts'
 
 const part = (id: number, extra: Partial<PlacedPart> = {}): PlacedPart => ({ id, part: 'beam', position: [id, 0, 0], rotation: [0, 0, 0, 1], ...extra })
 const project = putParts(EMPTY, [part(1), part(2, { color: '#ff0000' })])
@@ -28,7 +28,33 @@ test('a saved project opens exactly as it was', () => {
   expect(parseProject(JSON.stringify(project))).toEqual(project)
 })
 
+test('steps are saved with the project, and forget parts that are deleted', () => {
+  const camera = { position: [9, 9, 9], target: [0, 0, 0], aspect: 1.5 } as const
+  const steps = [
+    { piece: 0, parts: [1], name: 'Base', camera: { ...camera, position: [...camera.position], target: [...camera.target] } },
+    { piece: 1, parts: [2] },
+    { piece: 0, parts: [], joins: 1 },
+  ] as Step[]
+  const saved = { ...project, steps }
+  expect(parseProject(JSON.stringify(saved))).toEqual(saved)
+  // Without its only part, piece 1 has no steps and nothing to join on.
+  expect(removeParts(saved, new Set([2])).steps).toEqual([steps[0]])
+  expect(removeParts(saved, new Set([1, 2]))).toEqual(EMPTY)
+  expect(putParts(saved, [part(3)]).steps).toBe(steps)
+})
+
+const withSteps = (...steps: unknown[]) => JSON.stringify({ ...project, steps })
+
 test.each([
+  ['steps that are not a list', JSON.stringify({ ...project, steps: {} })],
+  ['an empty step', withSteps({ piece: 0, parts: [] })],
+  ['nothing where a step should be', withSteps(null)],
+  ['a part in two steps', withSteps({ piece: 0, parts: [1] }, { piece: 0, parts: [1] })],
+  ['a step with an unknown part', withSteps({ piece: 0, parts: [7] })],
+  ['a piece joined before it is built', withSteps({ piece: 0, parts: [], joins: 1 }, { piece: 1, parts: [1] })],
+  ['pieces joined to each other', withSteps({ piece: 1, parts: [1] }, { piece: 2, parts: [2] }, { piece: 1, parts: [], joins: 2 }, { piece: 2, parts: [], joins: 1 })],
+  ['a piece that is never joined', withSteps({ piece: 1, parts: [1] })],
+  ['a camera inside what it looks at', withSteps({ piece: 0, parts: [1], camera: { position: [1, 1, 1], target: [1, 1, 1], aspect: 1 } })],
   ['text', 'hello'],
   ['another JSON file', '{"parts":[]}'],
   ['null', 'null'],

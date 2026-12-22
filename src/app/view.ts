@@ -2,12 +2,22 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import type { Part } from '../core/part.ts'
-import type { PlacedPart } from '../core/project.ts'
+import type { Camera, PlacedPart } from '../core/project.ts'
 import { PITCH } from '../core/shape.ts'
 import type { Vec3 } from '../core/vec.ts'
 import { createDrawing, drawnMaterial, isDrawn, MARK, markOf, type Style } from './drawing.ts'
 
 const FLOOR_SQUARES = 60
+/** The camera comes no closer than this when it fits parts into the view. Millimetres. */
+const CLOSEST = 100
+/** Where to look at a step from: the usual side, then the others from above, then from below. A lower weight needs to show more. */
+const SIDES = [
+  { height: 170, turns: [0], weight: 2 },
+  { height: 170, turns: [1, 2, 3, 4, 5, 6, 7], weight: 1.2 },
+  { height: -170, turns: [0, 1, 2, 3, 4, 5, 6, 7], weight: 1 },
+].flatMap(({ height, turns, weight }) =>
+  turns.map((turn) => ({ from: new THREE.Vector3(140, height, 260).applyAxisAngle(new THREE.Vector3(0, 1, 0), (turn * Math.PI) / 4), weight })),
+)
 
 /** One stretch of a part's surface. Only the largest takes the colour the user picks. */
 interface Layer {
@@ -63,7 +73,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   scene.add(floor)
 
   const camera = new THREE.PerspectiveCamera(40, 1, 1, 100_000)
-  camera.position.set(140, 170, 260)
+  camera.position.copy(SIDES[0].from)
   const controls = new OrbitControls(camera, canvas)
   controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
 
@@ -77,19 +87,24 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     queued = true
     requestAnimationFrame(() => {
       queued = false
-      if (isDrawn(style)) draw(scene, camera, controls.target, style, hasNew)
-      else renderer.render(scene, camera)
+      drawNow()
     })
   }
+  function drawNow() {
+    if (isDrawn(style)) draw(scene, camera, controls.target, style, hasNew)
+    else renderer.render(scene, camera)
+  }
   controls.addEventListener('change', redraw)
-  new ResizeObserver(() => {
+  function resize() {
     const { clientWidth, clientHeight } = canvas
-    if (!clientWidth || !clientHeight) return
+    const size = renderer.getSize(new THREE.Vector2())
+    if (!clientWidth || !clientHeight || (clientWidth === size.x && clientHeight === size.y)) return
     renderer.setSize(clientWidth, clientHeight, false)
     camera.aspect = clientWidth / clientHeight
     camera.updateProjectionMatrix()
     redraw()
-  }).observe(canvas)
+  }
+  new ResizeObserver(resize).observe(canvas)
 
   /** Each shape is stored once and drawn in one go for all its copies. */
   const batches = new Map<string, { layers: Layer[]; meshes: THREE.InstancedMesh[]; room: number; ids: number[] }>()
@@ -258,19 +273,80 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     return { forward, right: [-forward[2], 0, forward[0]] }
   }
 
-  function fit(parts: PlacedPart[]) {
-    const bounds = new THREE.Box3()
-    for (const p of parts) {
-      const shape = library.get(p.part)
-      if (shape) bounds.union(new THREE.Box3(new THREE.Vector3(...shape.box[0]), new THREE.Vector3(...shape.box[1])).applyMatrix4(matrixOf(p)))
-    }
-    if (bounds.isEmpty()) return
-    const sphere = bounds.getBoundingSphere(new THREE.Sphere())
-    const reach = (Math.max(sphere.radius, 30) * 1.1) / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.min(1, camera.aspect)
-    const back = camera.position.clone().sub(controls.target).setLength(reach)
-    controls.target.copy(sphere.center)
-    camera.position.copy(sphere.center).add(back)
+  /** Moves the camera back or forth until these parts fill the view, looking from `side`. */
+  function fit(parts: PlacedPart[], side = camera.position.clone().sub(controls.target)) {
+    resize()
+    const corners = parts.flatMap((p) => {
+      const box = library.get(p.part)?.box
+      const matrix = matrixOf(p)
+      return box ? [0, 1, 2, 3, 4, 5, 6, 7].map((i) => new THREE.Vector3(box[i & 1][0], box[(i >> 1) & 1][1], box[i >> 2][2]).applyMatrix4(matrix)) : []
+    })
+    if (!corners.length) return
+    const center = new THREE.Box3().setFromPoints(corners).getCenter(controls.target)
+    camera.position.copy(center).add(side)
+    camera.lookAt(center)
+    const toCamera = camera.quaternion.clone().invert()
+    const up = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 0.88 // the rest is margin
+    const reach = corners.map((corner) => {
+      const { x, y, z } = corner.sub(center).applyQuaternion(toCamera)
+      // Drawn styles have no perspective, so what is nearer isn't larger.
+      return (isDrawn(style) ? 0 : z) + Math.max(Math.abs(y) / up, Math.abs(x) / (up * camera.aspect))
+    })
+    camera.position.copy(center).add(side.clone().setLength(reach.reduce((most, r) => Math.max(most, r), CLOSEST)))
     controls.update()
+    redraw()
+  }
+
+  const getCamera = (): Camera => ({ position: camera.position.toArray(), target: controls.target.toArray(), aspect: camera.aspect })
+
+  function setCamera({ position, target, aspect }: Camera) {
+    resize()
+    controls.target.set(...target)
+    // In a narrower view, step back so that nothing is cut off at the sides.
+    camera.position.set(...position).sub(controls.target).multiplyScalar(Math.max(1, aspect / camera.aspect)).add(controls.target)
+    controls.update()
+    redraw()
+  }
+
+  const probe = new THREE.WebGLRenderTarget(160, 120)
+  const pixels = new Uint8Array(probe.width * probe.height * 4)
+  const probeMaterial = drawnMaterial('#ffffff')
+
+  /** Fits the parts on show into the view, from the usual side unless another shows much more of the new ones. */
+  function fitClearly(parts: PlacedPart[]) {
+    let best = { side: SIDES[0].from, score: 0 }
+    const others = scene.children.filter((o) => o.visible && !(o instanceof THREE.InstancedMesh) && !(o instanceof THREE.Light))
+    const { background } = scene
+    for (const o of others) o.visible = false
+    scene.background = null
+    scene.overrideMaterial = probeMaterial
+    renderer.setRenderTarget(probe)
+    for (const { from: side, weight } of hasNew ? SIDES : []) {
+      fit(parts, side)
+      renderer.render(scene, camera)
+      renderer.readRenderTargetPixels(probe, 0, 0, probe.width, probe.height, pixels)
+      let seen = 0
+      for (let i = 3; i < pixels.length; i += 4) if (pixels[i] > 127) seen++ // this material marks new parts in alpha
+      if (seen * weight > best.score) best = { side, score: seen * weight }
+    }
+    renderer.setRenderTarget(null)
+    scene.overrideMaterial = null
+    scene.background = background
+    for (const o of others) o.visible = true
+    fit(parts, best.side)
+  }
+
+  /** Draws a step for the manual. The canvas must be off screen: it gets its own size back when it is next shown. */
+  function picture(parts: PlacedPart[], fresh: Set<number>, from: Camera | undefined, width: number, height: number): Promise<Blob> {
+    renderer.setPixelRatio(2) // so lines and outlines are as thick for their picture as on screen
+    renderer.setSize(width / 2, height / 2, false)
+    camera.aspect = width / height
+    camera.updateProjectionMatrix()
+    show(parts, fresh, null)
+    if (from) setCamera(from)
+    else fitClearly(parts)
+    drawNow()
+    return new Promise((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('The picture could not be drawn.'))), 'image/jpeg', 0.92))
   }
 
   /** Parts that are split apart can hang below the floor, so the steps are shown without it. */
@@ -307,7 +383,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   }
   setStyle('standard')
 
-  return { show, setStyle, pick, onLevel, project, canSee, lookFrom, screenAxes, fit, showFloor, controls }
+  return { show, setStyle, pick, onLevel, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, picture, showFloor, controls }
 }
 
 /** Draws a small picture of each part for the palette. */

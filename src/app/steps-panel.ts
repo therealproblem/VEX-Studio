@@ -1,139 +1,237 @@
+import { mergeStep, moveStep, splitStep } from '../core/edit-steps.ts'
 import { guideLines, movedBy } from '../core/explode.ts'
 import type { Part } from '../core/part.ts'
-import type { PlacedPart, Project } from '../core/project.ts'
+import type { PlacedPart, Project, Step } from '../core/project.ts'
 import { findJoints, type Joint } from '../core/snap.ts'
-import { builtBy } from '../core/steps.ts'
+import { addedIn, builtBy } from '../core/steps.ts'
 import { add } from '../core/vec.ts'
 import type { Style } from './drawing.ts'
-import type { StepsAnswer, StepsRequest } from './steps.worker.ts'
+import type { Planner } from './planner.ts'
+import type { StepsAnswer } from './steps.worker.ts'
 import type { View } from './view.ts'
+import { brokenSteps, describe, titleOf } from './words.ts'
 
-/** The list of build steps and the split-apart slider. Only looks at the project, never changes it. */
-export function createStepsPanel(view: View, library: Map<string, Part>, pictures: Map<string, string>) {
-  const panel = document.getElementById('steps-panel')!
-  const slider = document.getElementById('split') as HTMLInputElement
-  const stylePicker = document.getElementById('style') as HTMLSelectElement
-  const list = document.getElementById('steps')!
-  const notice = document.getElementById('problems')!
+/**
+ * The list of build steps, the split-apart slider and the step editor. Edits go through `save`, which stores the steps
+ * in the project and then calls `open` with the result. Without steps, they are worked out automatically again.
+ */
+export function createStepsPanel(view: View, library: Map<string, Part>, pictures: Map<string, string>, plan: Planner, save: (steps?: Step[]) => void) {
+  const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
+  const slider = get<HTMLInputElement>('split')
+  const stylePicker = get<HTMLSelectElement>('style')
+  const name = get<HTMLInputElement>('step-name')
+  const list = get('steps')
+  const notice = get('problems')
+  const picks = get<HTMLFieldSetElement>('picks')
+  const button = (id: string) => get<HTMLButtonElement>(id)
 
-  let worker: Worker | null = null
+  let isOpen = false
   let project: Project | null = null
+  let steps: Step[] = []
   let answer: StepsAnswer | null = null
   let parts = new Map<number, PlacedPart>()
   let joints: Joint[] = []
   /** Which step is on show, or null for the whole robot. */
   let chosen: number | null = null
+  /** Parts of the chosen step picked to be split off. */
+  let picked = new Set<number>()
+
+  const step = () => (chosen === null ? undefined : steps[chosen])
+  const partsOf = (ids: Iterable<number>) => [...ids].map((id) => parts.get(id)!)
 
   /** How far parts have moved for the chosen step and slider. */
   const movedNow = (ids: Iterable<number>) =>
-    movedBy(answer!.moves, ids, chosen ?? answer!.plan.steps.length - 1, slider.valueAsNumber / Number(slider.max))
+    movedBy(answer!.moves, ids, chosen ?? steps.length - 1, slider.valueAsNumber / Number(slider.max))
 
   /** Parts as they stand for the chosen step and slider. */
-  function shown(ids: Iterable<number>): PlacedPart[] {
+  function standing(ids: Iterable<number>): PlacedPart[] {
+    if (!answer) return partsOf(ids)
     return [...movedNow(ids)].map(([id, by]) => ({ ...parts.get(id)!, position: add(parts.get(id)!.position, by) }))
   }
+  const idsNow = () => (chosen === null ? new Set(parts.keys()) : builtBy(steps, chosen))
+
+  // ---- Drawing the current state
 
   function render() {
-    for (const [i, button] of [...list.querySelectorAll('button')].entries())
-      button.setAttribute('aria-current', String(i === (chosen === null ? 0 : chosen + 1)))
-    if (!answer) return view.show([...parts.values()], new Set(), null)
-    const { steps, stuck } = answer.plan
-    const step = chosen === null ? null : steps[chosen]
-    const fresh = step ? (step.joins ? builtBy(steps, steps.findLastIndex((s) => s.piece === step.joins!.piece)) : step.parts.map((p) => p.id)) : stuck
-    const ids = [...(chosen === null ? parts.keys() : builtBy(steps, chosen))]
-    view.show(shown(ids), new Set(fresh), null, guideLines(joints, parts, movedNow(ids), library))
+    const now = step()
+    const ids = idsNow()
+    const fresh = picked.size ? picked : now ? addedIn(steps, chosen!) : new Set(answer?.plan.stuck)
+    view.show(standing(ids), fresh, null, answer ? guideLines(joints, parts, movedNow(ids), library) : [])
+
+    renderList()
+    slider.disabled = !answer || steps.length < 2
+    name.disabled = !now
+    if (document.activeElement !== name) name.value = now?.name ?? ''
+    button('earlier').disabled = !now || !moveStep(steps, chosen!, -1)
+    button('later').disabled = !now || !moveStep(steps, chosen!, 1)
+    button('merge').disabled = !now || !mergeStep(steps, chosen!)
+    button('keep-view').disabled = !now
+    button('auto-view').disabled = !now?.camera
+    button('auto-steps').disabled = !project?.steps
+    renderPicks(now?.parts ?? [])
   }
 
-  function choose(step: number | null) {
-    chosen = step
-    render()
-    list.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' })
+  function renderList() {
+    // Rows are reused, so a click or the keyboard focus isn't lost when something changes meanwhile.
+    const count = steps.length ? steps.length + 1 : 0
+    while (list.children.length > count) list.lastElementChild!.remove()
+    while (list.children.length < count) addRow(list.children.length)
+    const { blocked, floating } = answer?.plan ?? {}
+    for (const [row, item] of [...list.children].entries()) {
+      const at = row - 1
+      const now = steps[at]
+      const [picture, title, detail, trouble] = ['img', 'strong', 'span span', 'em'].map((part) => item.querySelector<HTMLElement>(part)!)
+      item.querySelector('button')!.setAttribute('aria-current', String(at === (chosen ?? -1)))
+      title.textContent = now ? titleOf(now, at) : 'Whole robot'
+      const count = `${parts.size} ${parts.size === 1 ? 'part' : 'parts'}`
+      detail.textContent = !now ? count : now.joins !== undefined ? `Join piece ${now.joins} on` : describe(partsOf(now.parts), library)
+      picture.hidden = !now?.parts.length
+      if (now?.parts.length) (picture as HTMLImageElement).src = pictures.get(parts.get(now.parts[0])!.part)!
+      /** Names the parts, unless it is all of them. */
+      const which = (ids: number[]) => (ids.length === now?.parts.length ? '' : `: ${describe(partsOf(ids), library)}`)
+      trouble.textContent = [
+        blocked?.has(at) && `Can't get in here${which(blocked.get(at)!)}. Move this step earlier.`,
+        floating?.has(at) && `Nothing to attach to yet${which(floating.get(at)!)}. Move this step later.`,
+      ]
+        .filter(Boolean)
+        .join(' ')
+    }
   }
 
-  const countOf = (n: number) => `${n} ${n === 1 ? 'part' : 'parts'}`
-
-  /** Such as "4 × 1x1 Connector Pin". */
-  function describe(ids: number[]): string {
-    const names = Map.groupBy(ids, (id) => library.get(parts.get(id)!.part)!.name)
-    return [...names].map(([name, same]) => `${same.length} × ${name}`).join(', ')
-  }
-
-  function addRow(title: string, detail: string, example: number | undefined, step: number | null) {
+  function addRow(row: number) {
     const item = document.createElement('li')
-    const button = document.createElement('button')
-    const picture = document.createElement('img')
-    const text = document.createElement('span')
-    const heading = document.createElement('strong')
-    picture.alt = ''
-    if (example !== undefined) picture.src = pictures.get(parts.get(example)!.part)!
-    else picture.hidden = true
-    heading.textContent = title
-    text.append(heading, detail)
-    button.append(picture, text)
-    button.addEventListener('click', () => choose(step))
-    item.append(button)
+    item.innerHTML = '<button><img alt="" /><span><strong></strong><span></span><em></em></span></button>'
+    item.querySelector('button')!.addEventListener('click', () => choose(row ? row - 1 : null))
     list.append(item)
   }
 
-  function showPlan() {
-    const { steps, stuck, loose } = answer!.plan
-    list.replaceChildren()
-    addRow('Whole robot', countOf(parts.size), undefined, null)
-    steps.forEach((step, i) => {
-      const ids = step.parts.map((p) => p.id)
-      const title = `Step ${i + 1}${step.piece ? `, piece ${step.piece}` : ''}`
-      if (step.joins) return addRow(title, `Join piece ${step.joins.piece} on`, undefined, i)
-      addRow(title, i === 0 && stuck.length ? `Start: ${describe(ids)}` : describe(ids), ids[0], i)
-    })
+  /** Tick boxes to choose which parts of a step to split off. Clicking a part in the 3D view ticks it too. */
+  function renderPicks(ids: number[]) {
+    picks.hidden = ids.length < 2
+    const key = ids.join()
+    if (picks.dataset.ids !== key) {
+      picks.dataset.ids = key
+      const boxes = get('pick-list')
+      boxes.replaceChildren(
+        ...ids.map((id, i) => {
+          const label = document.createElement('label')
+          const box = Object.assign(document.createElement('input'), { type: 'checkbox', value: String(id) })
+          box.addEventListener('change', () => pick(id))
+          label.append(box, `${i + 1}. ${library.get(parts.get(id)!.part)!.name}`)
+          return label
+        }),
+      )
+    }
+    for (const box of picks.querySelectorAll('input')) box.checked = picked.has(Number(box.value))
+    button('split-off').disabled = !picked.size || picked.size === ids.length
+  }
+
+  function renderNotice() {
+    const { stuck, loose } = answer!.plan
     notice.textContent = [
-      stuck.length && `These parts hold each other in place, so I can't tell how they go together: ${describe(stuck)}. They are outlined. Check whether they overlap.`,
-      loose.length && `Not joined to the rest: ${describe(loose)}.`,
+      stuck.length && `These parts hold each other in place, so I can't tell how they go together: ${describe(partsOf(stuck), library)}. They are outlined. Check whether they overlap.`,
+      brokenSteps(answer!.plan),
+      loose.length && `Not joined to the rest: ${describe(partsOf(loose), library)}.`,
     ]
       .filter(Boolean)
       .join(' ')
-    slider.disabled = steps.length < 2
   }
+
+  /** Points the camera at the chosen step, just as the manual will show it. */
+  function look() {
+    const camera = step()?.camera
+    if (camera) view.setCamera(camera)
+    else if (chosen === null) view.fit(standing(parts.keys()))
+    else view.fitClearly(standing(idsNow()))
+  }
+
+  // ---- Choosing and changing steps
+
+  function choose(at: number | null) {
+    chosen = at
+    picked = new Set()
+    render()
+    look()
+    list.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' })
+  }
+
+  function pick(id: number) {
+    if (!picked.delete(id)) picked.add(id)
+    render()
+  }
+
+  function edit(next: Step[] | null, at = chosen) {
+    if (!next) return
+    chosen = at
+    save(next)
+    list.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' })
+  }
+
+  /** Swaps in a changed version of the chosen step. */
+  const change = (changed: (now: Step) => Step) => step() && edit(steps.with(chosen!, changed(step()!)))
+
+  const move = (by: 1 | -1) => chosen !== null && edit(moveStep(steps, chosen, by), chosen + by)
 
   function open(next: Project) {
-    panel.hidden = false
-    view.setStyle(stylePicker.value as Style)
-    if (project === next) return render() // nothing changed, so keep the steps and the place in them
+    if (!isOpen) view.setStyle(stylePicker.value as Style)
+    isOpen = true
+    const seenFrom = step()?.camera
+    const isSame = project?.parts === next.parts
     project = next
-    answer = null
-    chosen = null
-    slider.value = '0'
-    slider.disabled = true
-    list.replaceChildren()
-    // Parts missing from the library can't be drawn or planned.
-    parts = new Map(next.parts.filter((p) => library.has(p.part)).map((p) => [p.id, p]))
-    joints = findJoints([...parts.values()], library)
-    notice.textContent = parts.size ? 'Working out the steps…' : 'Nothing here yet. Build something first.'
+    picked = new Set()
+    if (!isSame) {
+      steps = []
+      answer = null
+      slider.value = '0'
+      parts = new Map(next.parts.filter((p) => library.has(p.part)).map((p) => [p.id, p]))
+      joints = findJoints([...parts.values()], library)
+      notice.textContent = parts.size ? 'Working out the steps…' : 'Nothing here yet. Build something first.'
+    }
+    if (isSame && next.steps) steps = next.steps
+    if (chosen !== null && chosen >= steps.length) chosen = null
     render()
+    if (!isSame) look()
+    else if (step()?.camera !== seenFrom) look()
     if (!parts.size) return
 
-    worker?.terminate()
-    worker = new Worker(new URL('./steps.worker.ts', import.meta.url), { type: 'module' })
-    worker.onmessage = ({ data }: MessageEvent<StepsAnswer>) => {
-      stop()
-      answer = data
-      showPlan()
-      if (!panel.hidden) render()
-    }
-    worker.onerror = (e) => {
-      console.error(e.message)
-      stop()
-      project = null // so opening the steps again has another go
-      notice.textContent = "Something went wrong while working out the steps. Go back to Build, then try Steps again."
-    }
-    const shapes = [...new Set([...parts.values()].map((p) => p.part))].map((id) => ({ ...library.get(id)!, normals: [], colors: [] }))
-    const request: StepsRequest = { parts: [...parts.values()], shapes }
-    worker.postMessage(request)
+    plan(next).then(
+      (data) => {
+        if (project !== next || !isOpen) return
+        answer = data
+        steps = data.plan.steps
+        if (chosen !== null && chosen >= steps.length) chosen = null
+        renderNotice()
+        render()
+      },
+      (error) => {
+        console.error(error)
+        if (project !== next) return
+        project = null
+        notice.textContent = 'Something went wrong while working out the steps. Go back to Build, then try Steps again.'
+      },
+    )
   }
 
-  function stop() {
-    worker?.terminate()
-    worker = null
+  name.addEventListener('change', () => {
+    const text = name.value.trim()
+    if (text !== (step()?.name ?? '')) change(({ name: _, ...now }) => ({ ...now, ...(text && { name: text }) }))
+  })
+  name.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' && e.key !== 'Enter') return
+    e.stopPropagation() // Escape would leave the steps
+    if (e.key === 'Escape') name.value = step()?.name ?? ''
+    name.blur()
+  })
+  const onClick: Record<string, () => void> = {
+    earlier: () => move(-1),
+    later: () => move(1),
+    merge: () => chosen !== null && edit(mergeStep(steps, chosen), chosen - 1),
+    'split-off': () => chosen !== null && edit(splitStep(steps, chosen, picked)),
+    'keep-view': () => change((now) => ({ ...now, camera: view.getCamera() })),
+    'auto-view': () => change(({ camera: _, ...now }) => now),
+    'auto-steps': () => save(undefined),
   }
+  for (const [id, action] of Object.entries(onClick)) button(id).addEventListener('click', action)
 
   stylePicker.addEventListener('change', () => {
     view.setStyle(stylePicker.value as Style)
@@ -141,25 +239,30 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
   })
   slider.addEventListener('input', () => {
     render()
-    if (answer) view.fit(shown(parts.keys()))
+    if (answer) view.fit(standing(parts.keys()))
   })
 
   return {
     open,
     close() {
-      panel.hidden = true
+      isOpen = false
       view.setStyle('standard')
     },
-    isOpen: () => !panel.hidden,
+    move,
     /** Moves to the next or previous step. Before the first comes the whole robot. */
     go(by: 1 | -1) {
-      if (!answer) return
-      const row = Math.min(answer.plan.steps.length, Math.max(0, (chosen === null ? 0 : chosen + 1) + by))
+      if (!steps.length) return
+      const row = Math.min(steps.length, Math.max(0, (chosen ?? -1) + 1 + by))
       choose(row ? row - 1 : null)
       if (list.contains(document.activeElement)) list.querySelector<HTMLElement>('[aria-current=true]')!.focus()
     },
-    fit: () => view.fit(answer ? shown(parts.keys()) : [...parts.values()]),
+    fit: () => view.fit(standing(idsNow())),
+    /** A click on a part in the 3D view picks it, if it is one of several new ones in the chosen step. */
+    click(id: number | undefined) {
+      const ids = step()?.parts ?? []
+      if (id !== undefined && ids.length > 1 && ids.includes(id)) pick(id)
+    },
     /** For the browser test. */
-    look: () => ({ answer, shown: answer ? shown(chosen === null ? parts.keys() : builtBy(answer.plan.steps, chosen)) : [] }),
+    look: () => ({ answer, shown: answer ? standing(idsNow()) : [] }),
   }
 }

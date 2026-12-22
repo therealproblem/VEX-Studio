@@ -1,29 +1,35 @@
-import { findBlocking, type Move } from './blocking.ts'
+import { findBlocking, type Blocking, type Move } from './blocking.ts'
+import { dropFromSteps } from './edit-steps.ts'
 import type { Part } from './part.ts'
-import type { PlacedPart } from './project.ts'
-
-export interface Step {
-  /** 0 is the robot. Other numbers are smaller pieces, built on their own and then joined on. */
-  piece: number
-  /** The new parts. The one each piece starts from has nothing to come off. */
-  parts: { id: number; off: Move | null }[]
-  /** Instead of new parts: joins a finished piece on. */
-  joins?: { piece: number; off: Move }
-}
+import type { PlacedPart, Step } from './project.ts'
 
 export interface Plan {
   steps: Step[]
+  /** How each part comes off again. Left out for the part a piece starts from, and for any that can't. */
+  partsOff: Map<number, Move>
+  /** The same for each finished piece that gets joined on. */
+  piecesOff: Map<number, Move>
   /** Parts that hold each other in place, so no order was found for them. They are all in the first step. */
   stuck: number[]
   /** Parts not joined to the robot, directly or through others. */
   loose: number[]
+  /** By step: new parts that can't get in past what is already there. Only happens in steps the user changed. */
+  blocked: Map<number, number[]>
+  /** By step: new parts with nothing to attach to yet. Only happens in steps the user changed. */
+  floating: Map<number, number[]>
 }
 
 /** The parts of the piece being worked on once step `last` is done. */
 export function builtBy(steps: Step[], last: number): Set<number> {
   const partsOf = (piece: number): number[] =>
-    steps.slice(0, last + 1).flatMap((s) => (s.piece !== piece ? [] : s.joins ? partsOf(s.joins.piece) : s.parts.map((p) => p.id)))
+    steps.slice(0, last + 1).flatMap((s) => (s.piece !== piece ? [] : s.joins === undefined ? s.parts : partsOf(s.joins)))
   return new Set(steps.length ? partsOf(steps[last].piece) : [])
+}
+
+/** What step `at` adds: its own new parts, or all of the piece it joins on. */
+export function addedIn(steps: Step[], at: number): Set<number> {
+  const { parts, joins } = steps[at]
+  return joins === undefined ? new Set(parts) : builtBy(steps, steps.findLastIndex((s) => s.piece === joins))
 }
 
 /** The most matching parts to add in one step. */
@@ -76,20 +82,28 @@ function holdingTogether(ids: Set<number>, links: Map<number, Set<number>>): Set
   return holding
 }
 
-/**
- * Works out a build order by taking the finished model apart and reversing it. A part may come off once nothing is in
- * its way and what stays behind still holds together, so in the build every new part has something to attach to.
- */
-export function planSteps(parts: PlacedPart[], library: Map<string, Part>): Plan {
+/** Which parts are joined to which, leaving out parts that aren't in the library. */
+function setUp(parts: PlacedPart[], library: Map<string, Part>, blocking?: Blocking) {
   const known = parts.filter((p) => library.has(p.part))
-  const byId = new Map(known.map((p) => [p.id, p]))
-  const blocking = findBlocking(known, library)
+  const found = blocking ?? findBlocking(known, library)
   const links = new Map(known.map((p) => [p.id, new Set<number>()]))
-  for (const { male, female } of blocking.joints) {
+  for (const { male, female } of found.joints) {
     links.get(male[0])!.add(female[0])
     links.get(female[0])!.add(male[0])
   }
+  return { byId: new Map(known.map((p) => [p.id, p])), blocking: found, links }
+}
+
+/**
+ * Works out a build order by taking the finished model apart and reversing it. A part may come off once nothing is in
+ * its way and what stays behind still holds together, so in the build every new part has something to attach to. Parts in `late` go
+ * on after the others wherever that works.
+ */
+export function planSteps(parts: PlacedPart[], library: Map<string, Part>, known?: Blocking, late = new Set<number>()): Plan {
+  const { byId, blocking, links } = setUp(parts, library, known)
   const all = new Set(byId.keys())
+  const partsOff = new Map<number, Move>()
+  const piecesOff = new Map<number, Move>()
   const stuck: number[] = []
   let pieces = 0
 
@@ -110,7 +124,7 @@ export function planSteps(parts: PlacedPart[], library: Map<string, Part>): Plan
     const depth = new Map<number, number>()
     // Work inwards from the outermost parts. Anything not joined to the main group comes off before it.
     groups(ids, links).forEach((group, i) => {
-      for (const [id, d] of depths(startOf(group), group, links)) depth.set(id, d + i * 1e6)
+      for (const [id, d] of depths(startOf(group), group, links)) depth.set(id, d + i * 1e6 + (late.has(id) ? 1e12 : 0))
     })
     const order = [...ids].sort((a, b) => depth.get(b)! - depth.get(a)! || b - a)
     const left = new Set(ids)
@@ -118,7 +132,7 @@ export function planSteps(parts: PlacedPart[], library: Map<string, Part>): Plan
 
     while (left.size) {
       if (left.size === 1) {
-        steps.push({ piece, parts: [{ id: [...left][0], off: null }] })
+        steps.push({ piece, parts: [...left] })
         break
       }
       const holding = holdingTogether(left, links)
@@ -135,27 +149,29 @@ export function planSteps(parts: PlacedPart[], library: Map<string, Part>): Plan
       }
 
       if (first !== undefined) {
-        const taken: Step['parts'] = []
+        const taken: number[] = []
         for (const [id, off] of ready) {
           if (taken.length === MOST_IN_STEP || left.size === 1) break
           if (taken.length && holdingTogether(left, links).has(id)) continue
-          if (taken.some((t) => links.get(id)!.has(t.id))) continue
-          taken.push({ id, off })
+          if (taken.some((t) => links.get(id)!.has(t))) continue
+          taken.push(id)
+          partsOff.set(id, off)
           left.delete(id)
         }
         // Lowest id first, so the parts list reads in the order they were placed.
-        steps.push({ piece, parts: taken.sort((a, b) => a.id - b.id) })
+        steps.push({ piece, parts: taken.sort((a, b) => a - b) })
         continue
       }
 
       const group = smallestPiece(left)
       if (!group) {
         stuck.push(...culprits(left))
-        steps.push({ piece, parts: [...left].map((id) => ({ id, off: null })) })
+        steps.push({ piece, parts: [...left] })
         break
       }
-      const joins = { piece: ++pieces, off: group.off }
-      steps.push({ piece, parts: [], joins }, ...takeApart(group.ids, joins.piece))
+      const joins = ++pieces
+      piecesOff.set(joins, group.off)
+      steps.push({ piece, parts: [], joins }, ...takeApart(group.ids, joins))
       for (const id of group.ids) left.delete(id)
     }
     return steps
@@ -194,6 +210,77 @@ export function planSteps(parts: PlacedPart[], library: Map<string, Part>): Plan
   }
 
   const steps = takeApart(all, 0).reverse()
-  const loose = groups(all, links).slice(1).flatMap((g) => [...g])
-  return { steps, stuck, loose }
+  return { steps, partsOff, piecesOff, stuck, loose: looseParts(links), blocked: new Map(), floating: new Map() }
+}
+
+const looseParts = (links: Map<number, Set<number>>) => groups(new Set(links.keys()), links).slice(1).flatMap((g) => [...g])
+
+/**
+ * Checks steps the user has changed. Works out again how every part comes off, and lists the parts that can't be added
+ * where they are now. Parts placed since the steps were changed go last, in the order the app would build them.
+ */
+export function checkSteps(changed: Step[], parts: PlacedPart[], library: Map<string, Part>, known?: Blocking): Plan {
+  const { byId, blocking, links } = setUp(parts, library, known)
+  const steps = dropFromSteps(changed, new Set(parts.map((p) => p.id).filter((id) => !byId.has(id))))
+  const listed = new Set(steps.flatMap((s) => s.parts))
+  const added = new Set([...byId.keys()].filter((id) => !listed.has(id)))
+  if (added.size) {
+    const all = planSteps(parts, library, blocking, added).steps
+    steps.push(...all.map((s) => ({ piece: 0, parts: s.parts.filter((id) => added.has(id)) })).filter((s) => s.parts.length))
+  }
+
+  const plan: Plan = { steps, partsOff: new Map(), piecesOff: new Map(), stuck: [], loose: looseParts(links), blocked: new Map(), floating: new Map() }
+  /** Which joined-up section of the finished model each part belongs to. */
+  const section = new Map(groups(new Set(byId.keys()), links).flatMap((g, i) => [...g].map((id) => [id, i] as const)))
+  const built = new Map<number, Set<number>>()
+  steps.forEach((step, i) => {
+    const before = built.get(step.piece) ?? new Set()
+    const arriving = step.joins === undefined ? step.parts : [...built.get(step.joins)!]
+    const after = new Set([...before, ...arriving])
+    built.set(step.piece, after)
+
+    // Sections that hold together. One that arrives on its own floats, if the rest of its section is already there.
+    const present = new Set([...before].map((id) => section.get(id)))
+    const floating: number[] = []
+    for (const group of groups(after, links)) {
+      if ([...group].some((id) => before.has(id))) continue
+      const own = section.get([...group][0])
+      if (present.has(own)) floating.push(...group)
+      present.add(own)
+    }
+    if (floating.length) plan.floating.set(i, floating)
+
+    const left = new Set(after)
+    if (step.joins !== undefined) {
+      const off = wayOutTogether(new Set(arriving), left, blocking)
+      if (off) plan.piecesOff.set(step.joins, off)
+      else if (before.size) plan.blocked.set(i, arriving)
+      return
+    }
+    // Take the new parts off again, last one first.
+    let waiting = arriving.toReversed()
+    for (let tried = Infinity; waiting.length < tried; ) {
+      tried = waiting.length
+      waiting = waiting.filter((id) => {
+        if (left.size === 1) return false
+        const off = blocking.wayOut(id, left)
+        if (!off) return true
+        plan.partsOff.set(id, off)
+        left.delete(id)
+        return false
+      })
+    }
+    if (waiting.length) plan.blocked.set(i, waiting)
+  })
+  return plan
+}
+
+/** A direction in which nothing outside the group is in its way. */
+function wayOutTogether(group: Set<number>, left: Set<number>, blocking: Blocking): Move | null {
+  const outside = [...left].filter((id) => !group.has(id))
+  if (!outside.length) return null
+  for (const start of group)
+    for (const dir of blocking.directions(start))
+      if (![...group].some((id) => outside.some((other) => blocking.blockers(id, dir).has(other)))) return { dir, travel: blocking.travelOf(group, dir, left), room: Infinity }
+  return null
 }

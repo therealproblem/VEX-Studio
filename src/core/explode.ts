@@ -2,7 +2,7 @@ import { CLEARANCE, spanAlong, type Move } from './blocking.ts'
 import type { Part } from './part.ts'
 import type { PlacedPart } from './project.ts'
 import { findJoints, inWorld, type Joint } from './snap.ts'
-import type { Step } from './steps.ts'
+import type { Plan } from './steps.ts'
 import { add, cross, dot, length, times, type Vec3 } from './vec.ts'
 
 /** Space left between parts that would otherwise end up inside each other. Millimetres. */
@@ -20,7 +20,7 @@ const total = (list: { by: Vec3 }[]) => list.reduce<Vec3>((sum, m) => add(sum, m
 const touches = (a: Box, b: Box, gap: number) => a.every(([low, high], k) => low < b[k][1] + gap && high > b[k][0] - gap)
 
 /** Works out where every part goes when the model is split apart, so that they all end up clear of each other. */
-export function planSplit(steps: Step[], parts: PlacedPart[], library: Map<string, Part>): Moves {
+export function planSplit({ steps, partsOff, piecesOff }: Plan, parts: PlacedPart[], library: Map<string, Part>): Moves {
   const byId = new Map(parts.map((p) => [p.id, p]))
   const joints = findJoints(parts, library)
 
@@ -59,12 +59,14 @@ export function planSplit(steps: Step[], parts: PlacedPart[], library: Map<strin
     steps.forEach((step, i) => {
       const placed = built.get(step.piece) ?? new Set()
       built.set(step.piece, placed)
-      if (step.joins) {
-        const group = [...(built.get(step.joins.piece) ?? [])]
-        if (group.length) moveOut(group, step.joins.off, i, placed)
+      if (step.joins !== undefined) {
+        const group = [...built.get(step.joins)!]
+        const off = piecesOff.get(step.joins)
+        if (off) moveOut(group, off, i, placed)
         for (const id of group) placed.add(id)
       }
-      for (const { id, off } of step.parts) {
+      for (const id of step.parts) {
+        const off = partsOff.get(id)
         moves.set(id, [])
         if (off) moveOut([id], off, i, placed)
         placed.add(id)

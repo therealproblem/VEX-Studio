@@ -1,9 +1,11 @@
 import type { Part, PartListing } from '../core/part.ts'
-import { commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo, type History, type PlacedPart, type Project } from '../core/project.ts'
+import { commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo, type Camera, type History, type PlacedPart, type Project } from '../core/project.ts'
 import { HALF_PITCH } from '../core/shape.ts'
 import { findJoints, follow, inWorld, joinedTo, pullOff } from '../core/snap.ts'
 import { add, compose, NO_TURN, times, turn, type Vec3 } from '../core/vec.ts'
 import { aimCarry, carriedParts, startCarry, turnCarry, type Carry } from './carry.ts'
+import { createManual } from './manual.ts'
+import { createPlanner } from './planner.ts'
 import { createStepsPanel } from './steps-panel.ts'
 import { createView } from './view.ts'
 
@@ -22,7 +24,15 @@ const library = new Map<string, Part>()
 /** Thumbnail of every part there is, loaded or not. */
 const pictures = new Map<string, string>()
 const view = createView(canvas, library)
-const steps = createStepsPanel(view, library, pictures)
+const plan = createPlanner(library)
+const steps = createStepsPanel(view, library, pictures, plan, (next) => {
+  const { steps: _, ...project } = history.present
+  change(next ? { ...project, steps: next } : project)
+})
+const manual = createManual(view, library, pictures, plan, new Map(Object.entries(COLORS).map(([name, color]) => [color, name])))
+let mode: 'build' | 'steps' | 'manual' = 'build'
+/** Where the camera stood when building was last left. */
+let buildView: Camera | null = null
 let history: History = { past: [], present: EMPTY, future: [] }
 let selected = new Set<number>()
 let carry: Carry | null = null
@@ -38,15 +48,21 @@ const say = (text: string) => (get('message').textContent = text)
 function render() {
   const count = history.present.parts.length
   get('saved').textContent = `${count} ${count === 1 ? 'part' : 'parts'}. ${saveState}`
-  if (steps.isOpen()) return void (get('hint').textContent = 'Pick a step, or use the arrow keys. Drag to look around, scroll to zoom. Esc goes back to building.')
+  button('undo').disabled = !history.past.length
+  button('redo').disabled = !history.future.length
+  if (mode !== 'build') {
+    get('hint').textContent =
+      mode === 'steps'
+        ? 'Pick a step, or use the arrow keys. Drag to look around, scroll to zoom. Esc goes back to building.'
+        : 'This is how the manual prints. Change steps and views under Steps. Esc goes back to building.'
+    return
+  }
 
   const held = carry ? carriedParts(carry) : []
   const parts = putParts(history.present, held).parts
   view.show(parts, carry ? new Set(held.map((p) => p.id)) : selected, carry?.snappedAt ?? null)
 
   const nothing = !selected.size && !carry
-  button('undo').disabled = !history.past.length
-  button('redo').disabled = !history.future.length
   button('copy').disabled = !selected.size || !!carry
   for (const id of ['rotate', 'tip', 'roll', 'delete']) button(id).disabled = nothing
   for (const b of get('colors').querySelectorAll('button')) b.disabled = nothing
@@ -87,6 +103,7 @@ function setHistory(next: History) {
   if (history.present !== lastSaved) saveState = 'Saving…'
   clearTimeout(saveTimer)
   saveTimer = window.setTimeout(saveNow, 300)
+  if (mode === 'steps') steps.open(history.present)
   render()
 }
 
@@ -281,23 +298,26 @@ function travel(step: typeof undo) {
   setHistory(step(history))
 }
 
-/** Switches between building and looking at the steps. Nothing can be edited while the steps are open. */
-function openSteps(isOpen: boolean) {
+function setMode(next: typeof mode) {
+  if (next === mode) return
   drop(false)
   selected = new Set()
   say('')
-  get('parts-panel').hidden = isOpen
-  for (const bar of document.querySelectorAll<HTMLElement>('[role=toolbar]:not([aria-label=View])')) bar.hidden = isOpen
-  button('build').setAttribute('aria-pressed', String(!isOpen))
-  button('plan').setAttribute('aria-pressed', String(isOpen))
-  view.showFloor(!isOpen)
-  if (isOpen) steps.open(history.present)
-  else steps.close()
+  if (mode === 'build') buildView = view.getCamera()
+  if (mode === 'steps') steps.close()
+  if (mode === 'manual') manual.close()
+  mode = next
+  for (const e of document.querySelectorAll<HTMLElement>('[data-mode]')) e.hidden = !e.dataset.mode!.split(' ').includes(mode)
+  for (const [id, own] of [['build', 'build'], ['plan', 'steps'], ['book', 'manual']]) button(id).setAttribute('aria-pressed', String(own === mode))
+  button('fit').disabled = mode === 'manual'
+  view.showFloor(mode === 'build')
+  if (mode === 'steps') steps.open(history.present)
+  if (mode === 'manual') manual.open(history.present)
+  if (mode === 'build') view.setCamera(buildView!)
   render()
-  showAll()
 }
 
-const showAll = () => (steps.isOpen() ? steps.fit() : view.fit(history.present.parts))
+const showAll = () => (mode === 'steps' ? steps.fit() : view.fit(history.present.parts))
 
 // ---- Pointer
 
@@ -323,8 +343,8 @@ canvas.addEventListener(
   'pointerdown',
   (e) => {
     track(e)
-    if (e.button !== 0 || steps.isOpen()) return
-    press = { ...pointer, part: carry ? null : view.pick(pointer.x, pointer.y), moved: false }
+    if (e.button !== 0) return
+    press = { ...pointer, part: carry || mode !== 'build' ? null : view.pick(pointer.x, pointer.y), moved: false }
     // Dragging a part moves it. Dragging anywhere else turns the camera.
     view.controls.enabled = !press.part
     if (press.part) canvas.setPointerCapture(e.pointerId) // so letting go outside the view still counts
@@ -353,6 +373,7 @@ canvas.addEventListener('pointerup', (e) => {
   if (e.button !== 0 || !done) return
   if (carry?.kind === 'move') return drop(true)
   if (done.moved) return aim() // the camera turned, so the held part has moved on screen
+  if (mode === 'steps') return steps.click(view.pick(pointer.x, pointer.y)?.id)
   if (carry) {
     aim()
     return drop(true)
@@ -371,27 +392,33 @@ canvas.addEventListener('pointercancel', () => {
 
 // ---- Keys and buttons
 
-function stepsKey(e: KeyboardEvent) {
-  const actions: Record<string, () => void> = {
-    ArrowDown: () => steps.go(1),
+/** Keys for the steps and the manual, where parts can't be edited. */
+function otherKey(e: KeyboardEvent) {
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
+  // Sliders and pick lists use the arrow keys themselves.
+  const isTaken = key.startsWith('Arrow') && (e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement && e.target.type === 'range'))
+  const inSteps: Record<string, () => void> = {
+    ArrowDown: () => (e.altKey ? steps.move(1) : steps.go(1)),
     ArrowRight: () => steps.go(1),
-    ArrowUp: () => steps.go(-1),
+    ArrowUp: () => (e.altKey ? steps.move(-1) : steps.go(-1)),
     ArrowLeft: () => steps.go(-1),
-    Escape: () => openSteps(false),
     f: showAll,
   }
-  const isSave = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's'
-  const isSlider = e.target instanceof HTMLInputElement && e.key.startsWith('Arrow')
-  const action = isSave ? saveFile : e.ctrlKey || e.metaKey || isSlider ? undefined : actions[e.key]
+  const inStepsWithCtrl: Record<string, () => void> = { z: () => travel(e.shiftKey ? redo : undo), y: () => travel(redo) }
+  const isSteps = mode === 'steps'
+  const action =
+    e.ctrlKey || e.metaKey
+      ? key === 's' ? saveFile : isSteps && inStepsWithCtrl[key]
+      : key === 'Escape' ? () => setMode('build') : isSteps && !isTaken && inSteps[key]
   if (!action) return
   e.preventDefault()
   action()
 }
 
 window.addEventListener('keydown', (e) => {
-  const typing = e.target instanceof HTMLInputElement && e.target.type === 'search'
+  const typing = e.target instanceof HTMLInputElement && ['search', 'text'].includes(e.target.type)
   if (typing && e.key !== 'Escape') return
-  if (steps.isOpen()) return stepsKey(e)
+  if (mode !== 'build') return otherKey(e)
   const { right, forward } = view.screenAxes()
   const up: Vec3 = [0, 1, 0]
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
@@ -449,8 +476,10 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
   roll: (e) => rotateParts(view.screenAxes().forward, e.shiftKey),
   delete: remove,
   fit: showAll,
-  build: () => steps.isOpen() && openSteps(false),
-  plan: () => steps.isOpen() || openSteps(true),
+  build: () => setMode('build'),
+  plan: () => setMode('steps'),
+  book: () => setMode('manual'),
+  print: () => window.print(),
 }
 for (const [id, action] of Object.entries(onClick)) button(id).addEventListener('click', action)
 file.addEventListener('change', openFile)
