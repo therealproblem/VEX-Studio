@@ -45,9 +45,9 @@ export function parseProject(text: string): Project {
   try {
     data = JSON.parse(text)
   } catch {
-    throw new Error('This is not a brick studio project file.')
+    throw new Error('This is not a VEX Studio project file.')
   }
-  if (data?.kit !== 'vexiq' || !Array.isArray(data.parts)) throw new Error('This is not a brick studio project file.')
+  if (data?.kit !== 'vexiq' || !Array.isArray(data.parts)) throw new Error('This is not a VEX Studio project file.')
   if (data.version !== 1) throw new Error('This project was saved by a newer version of the app.')
   const numbers = (value: unknown, count: number) =>
     Array.isArray(value) && value.length === count && value.every((v) => Number.isFinite(v) && Math.abs(v) < 1e6)

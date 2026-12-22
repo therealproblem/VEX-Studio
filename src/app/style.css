@@ -73,6 +73,18 @@ button:disabled {
 canvas:focus-visible {
   outline-offset: -2px;
 }
+[hidden] {
+  display: none !important;
+}
+button[aria-pressed='true'],
+button[aria-current='true'] {
+  color: #fff;
+  background: var(--accent);
+}
+button[aria-pressed='true']:hover:enabled,
+button[aria-current='true']:hover:enabled {
+  background: var(--accent);
+}
 #colors button {
   width: 1.6rem;
   height: 1.6rem;
@@ -101,14 +113,16 @@ aside {
   border: 1px solid var(--line);
   border-radius: 6px;
 }
-#palette {
+#palette,
+#steps {
   flex: 1;
   margin: 0;
   padding: 0 0.5rem 0.5rem;
   overflow-y: auto;
   list-style: none;
 }
-#palette button {
+#palette button,
+#steps button {
   display: flex;
   gap: 0.6rem;
   align-items: center;
@@ -117,19 +131,35 @@ aside {
   text-align: left;
   border-color: transparent;
 }
-#palette button[aria-pressed='true'] {
-  color: #fff;
-  background: var(--accent);
-}
-#palette img {
+#palette img,
+#steps img {
   flex: none;
   width: 48px;
   height: 48px;
   background: #f4f5f7;
   border-radius: 4px;
 }
-#palette p {
+#palette p,
+#problems {
   color: var(--quiet);
+}
+#steps-panel label {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.75rem;
+  font-weight: 600;
+}
+#split {
+  accent-color: var(--accent);
+}
+#problems {
+  margin: 0 0.75rem 0.75rem;
+}
+#problems:empty {
+  display: none;
+}
+#steps strong {
+  display: block;
 }
 canvas {
   display: block;

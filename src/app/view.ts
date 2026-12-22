@@ -229,7 +229,13 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     controls.update()
   }
 
-  return { show, pick, onLevel, project, canSee, lookFrom, screenAxes, fit, controls }
+  /** Parts that are split apart can hang below the floor, so the steps are shown without it. */
+  function showFloor(isVisible: boolean) {
+    floor.visible = isVisible
+    redraw()
+  }
+
+  return { show, pick, onLevel, project, canSee, lookFrom, screenAxes, fit, showFloor, controls }
 }
 
 /** Draws a small picture of each part for the palette. */

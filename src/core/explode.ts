@@ -1,0 +1,96 @@
+import { CLEARANCE, spanAlong, type Move } from './blocking.ts'
+import type { Part } from './part.ts'
+import type { PlacedPart } from './project.ts'
+import { findJoints } from './snap.ts'
+import type { Step } from './steps.ts'
+import { add, dot, times, type Vec3 } from './vec.ts'
+
+/** Space left between parts that would otherwise end up inside each other. Millimetres. */
+const GAP = 3
+/** How much further to move whole sections apart if parts between them don't fit. Millimetres. */
+const SPREADS = [0, 20, 40, 80]
+const AXES: Vec3[] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+
+/** What moves each part, and during which step: its own way out, and that of the part it hangs on. */
+export type Moves = Map<number, { step: number; by: Vec3 }[]>
+/** Lowest and highest point along x, y and z. */
+type Box = [number, number][]
+
+const total = (list: { by: Vec3 }[]) => list.reduce<Vec3>((sum, m) => add(sum, m.by), [0, 0, 0])
+const touches = (a: Box, b: Box, gap: number) => a.every(([low, high], k) => low < b[k][1] + gap && high > b[k][0] - gap)
+
+/** Works out where every part goes when the model is split apart, so that they all end up clear of each other. */
+export function planSplit(steps: Step[], parts: PlacedPart[], library: Map<string, Part>): Moves {
+  const byId = new Map(parts.map((p) => [p.id, p]))
+  const joints = findJoints(parts, library)
+
+  function layOut(spread: number): { moves: Moves; fits: boolean } {
+    const moves: Moves = new Map()
+    const span = (id: number, dir: Vec3) => {
+      const moved = dot(total(moves.get(id)!), dir)
+      return spanAlong(byId.get(id)!, library.get(byId.get(id)!.part)!, dir).map((v) => v + moved) as [number, number]
+    }
+    const boxOf = (id: number): Box => AXES.map((axis) => span(id, axis))
+
+    function moveOut(group: number[], off: Move, step: number, placed: Set<number>) {
+      const { dir } = off
+      const holders = joints.flatMap(({ male: [a], female: [b] }) =>
+        group.includes(a) && placed.has(b) ? [b] : group.includes(b) && placed.has(a) ? [a] : [],
+      )
+      // It goes wherever the part it hangs on goes.
+      if (holders.length) for (const id of group) moves.get(id)!.push(...moves.get(holders[0])!)
+      // Then out along its own way: clear of what holds it, and past anything already standing there.
+      const back = Math.min(...group.map((id) => span(id, dir)[0]))
+      const holdsMore = group.some((id) => joints.some((j) => [j.male[0], j.female[0]].includes(id) && ![j.male[0], j.female[0]].every((n) => group.includes(n) || placed.has(n))))
+      let distance = Math.max(off.travel, ...holders.map((h) => span(h, dir)[1] - back + CLEARANCE)) + (holdsMore && off.room === Infinity ? spread : 0)
+      const others = [...placed].map(boxOf)
+      const own = group.map(boxOf)
+      for (let i = 0; distance < off.room && i < others.length; i++) {
+        const moved = own.map((box) => box.map(([low, high], k) => [low + dir[k] * distance, high + dir[k] * distance]) as Box)
+        if (!moved.some((box) => touches(box, others[i], GAP))) continue
+        const far = AXES.reduce((sum, _, k) => sum + Math.max(dir[k] * others[i][k][0], dir[k] * others[i][k][1]), 0)
+        distance = Math.max(distance + 1, far - back + CLEARANCE)
+        i = -1 // it may now touch one that was clear before
+      }
+      for (const id of group) moves.get(id)!.push({ step, by: times(dir, Math.min(distance, off.room)) })
+    }
+
+    const built = new Map<number, Set<number>>()
+    steps.forEach((step, i) => {
+      const placed = built.get(step.piece) ?? new Set()
+      built.set(step.piece, placed)
+      if (step.joins) {
+        const group = [...(built.get(step.joins.piece) ?? [])]
+        if (group.length) moveOut(group, step.joins.off, i, placed)
+        for (const id of group) placed.add(id)
+      }
+      for (const { id, off } of step.parts) {
+        moves.set(id, [])
+        if (off) moveOut([id], off, i, placed)
+        placed.add(id)
+      }
+    })
+    const boxes = [...moves.keys()].map(boxOf)
+    return { moves, fits: !boxes.some((a, i) => boxes.some((b, k) => k > i && touches(a, b, 0))) }
+  }
+
+  let moves: Moves = new Map()
+  for (const spread of SPREADS) {
+    const layout = layOut(spread)
+    moves = layout.moves
+    if (layout.fits) break
+  }
+
+  return moves
+}
+
+/**
+ * How far each of `ids` has moved for an amount from 0 (built) to 1 (all apart), looking at the build up to step `last`.
+ * Parts leave one step at a time, last step first, so they never pass through anything that is still in place.
+ */
+export function movedBy(moves: Moves, ids: Iterable<number>, last: number, amount: number): Map<number, Vec3> {
+  const lists = [...ids].map((id) => [id, moves.get(id)!.filter((m) => m.step <= last)] as const)
+  const moving = [...new Set(lists.flatMap(([, list]) => list.map((m) => m.step)))].sort((a, b) => b - a)
+  const progress = new Map(moving.map((step, turn) => [step, Math.min(1, Math.max(0, amount * moving.length - turn))]))
+  return new Map(lists.map(([id, list]) => [id, list.reduce<Vec3>((sum, m) => add(sum, m.by, progress.get(m.step)!), [0, 0, 0])]))
+}

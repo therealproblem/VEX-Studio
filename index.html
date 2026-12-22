@@ -3,12 +3,17 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Brick studio for VEX IQ (unofficial)</title>
+    <title>VEX Studio for VEX IQ (unofficial)</title>
     <link rel="stylesheet" href="/src/app/style.css" />
   </head>
   <body>
     <header>
-      <h1>Brick studio <small>for VEX IQ, unofficial</small></h1>
+      <h1>VEX Studio <small>for VEX IQ, unofficial</small></h1>
+      <div role="toolbar" aria-label="View">
+        <button id="build" aria-pressed="true">Build</button>
+        <button id="plan" aria-pressed="false">Steps</button>
+        <button id="fit" title="F">Show all</button>
+      </div>
       <div role="toolbar" aria-label="Project">
         <button id="new">New</button>
         <button id="open">Open file</button>
@@ -22,13 +27,17 @@
         <button id="rotate" title="R. Hold Shift for 15°">Rotate</button>
         <button id="tip" title="T. Hold Shift for 15°">Tip over</button>
         <button id="delete" title="Delete or Backspace">Delete</button>
-        <button id="fit" title="F">Show all</button>
       </div>
       <div role="toolbar" aria-label="Colour" id="colors"></div>
     </header>
-    <aside>
+    <aside id="parts-panel">
       <input type="search" id="search" placeholder="Search parts" aria-label="Search parts" />
       <ul id="palette" aria-label="Parts"></ul>
+    </aside>
+    <aside id="steps-panel" aria-label="Build steps" hidden>
+      <label>Split apart <input type="range" id="split" min="0" max="1000" value="0" /></label>
+      <p id="problems" role="status"></p>
+      <ol id="steps"></ol>
     </aside>
     <canvas id="view" tabindex="0" aria-label="3D view of your robot"></canvas>
     <footer>

@@ -4,6 +4,7 @@ import { HALF_PITCH } from '../core/shape.ts'
 import { findJoints, follow, inWorld, joinedTo, pullOff } from '../core/snap.ts'
 import { add, compose, NO_TURN, times, turn, type Vec3 } from '../core/vec.ts'
 import { aimCarry, carriedParts, startCarry, turnCarry, type Carry } from './carry.ts'
+import { createStepsPanel } from './steps-panel.ts'
 import { createView, drawThumbnails } from './view.ts'
 
 const STORE = 'vex-studio.project'
@@ -17,7 +18,9 @@ const file = get<HTMLInputElement>('file')
 const button = (id: string) => get<HTMLButtonElement>(id)
 
 const library = new Map<string, Part>()
+const pictures = new Map<string, string>()
 const view = createView(canvas, library)
+const steps = createStepsPanel(view, library, pictures)
 let history: History = { past: [], present: EMPTY, future: [] }
 let selected = new Set<number>()
 let carry: Carry | null = null
@@ -29,6 +32,10 @@ let pointer = { x: 0, y: 0 }
 const say = (text: string) => (get('message').textContent = text)
 
 function render() {
+  const count = history.present.parts.length
+  get('saved').textContent = `${count} ${count === 1 ? 'part' : 'parts'}. ${saveState}`
+  if (steps.isOpen()) return void (get('hint').textContent = 'Pick a step, or use the arrow keys. Drag to look around, scroll to zoom. Esc goes back to building.')
+
   const held = carry ? carriedParts(carry) : []
   const parts = putParts(history.present, held).parts
   view.show(parts, carry ? new Set(held.map((p) => p.id)) : selected, carry?.snappedAt ?? null)
@@ -47,8 +54,6 @@ function render() {
     : selected.size
       ? 'Drag to move. Shift-drag splits it: what you pull away from stays. Arrow keys nudge, E and Q raise and lower, R rotate, T tip over.'
       : 'Pick a part on the left. Drag empty space to look around, scroll to zoom.'
-  const count = history.present.parts.length
-  get('saved').textContent = `${count} ${count === 1 ? 'part' : 'parts'}. ${saveState}`
 }
 
 // ---- Saving
@@ -239,6 +244,24 @@ function travel(step: typeof undo) {
   setHistory(step(history))
 }
 
+/** Switches between building and looking at the steps. Nothing can be edited while the steps are open. */
+function openSteps(isOpen: boolean) {
+  drop(false)
+  selected = new Set()
+  say('')
+  get('parts-panel').hidden = isOpen
+  for (const bar of document.querySelectorAll<HTMLElement>('[role=toolbar]:not([aria-label=View])')) bar.hidden = isOpen
+  button('build').setAttribute('aria-pressed', String(!isOpen))
+  button('plan').setAttribute('aria-pressed', String(isOpen))
+  view.showFloor(!isOpen)
+  if (isOpen) steps.open(history.present)
+  else steps.close()
+  render()
+  showAll()
+}
+
+const showAll = () => (steps.isOpen() ? steps.fit() : view.fit(history.present.parts))
+
 // ---- Pointer
 
 let press: { x: number; y: number; part: ReturnType<typeof view.pick>; moved: boolean } | null = null
@@ -263,7 +286,7 @@ canvas.addEventListener(
   'pointerdown',
   (e) => {
     track(e)
-    if (e.button !== 0) return
+    if (e.button !== 0 || steps.isOpen()) return
     press = { ...pointer, part: carry ? null : view.pick(pointer.x, pointer.y), moved: false }
     // Dragging a part moves it. Dragging anywhere else turns the camera.
     view.controls.enabled = !press.part
@@ -311,9 +334,27 @@ canvas.addEventListener('pointercancel', () => {
 
 // ---- Keys and buttons
 
+function stepsKey(e: KeyboardEvent) {
+  const actions: Record<string, () => void> = {
+    ArrowDown: () => steps.go(1),
+    ArrowRight: () => steps.go(1),
+    ArrowUp: () => steps.go(-1),
+    ArrowLeft: () => steps.go(-1),
+    Escape: () => openSteps(false),
+    f: showAll,
+  }
+  const isSave = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's'
+  const isSlider = e.target instanceof HTMLInputElement && e.key.startsWith('Arrow')
+  const action = isSave ? saveFile : e.ctrlKey || e.metaKey || isSlider ? undefined : actions[e.key]
+  if (!action) return
+  e.preventDefault()
+  action()
+}
+
 window.addEventListener('keydown', (e) => {
   const typing = e.target instanceof HTMLInputElement && e.target.type === 'search'
   if (typing && e.key !== 'Escape') return
+  if (steps.isOpen()) return stepsKey(e)
   const { right, forward } = view.screenAxes()
   const up: Vec3 = [0, 1, 0]
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
@@ -323,7 +364,7 @@ window.addEventListener('keydown', (e) => {
     Backspace: remove,
     r: () => rotateParts(e.shiftKey),
     t: () => tipParts(e.shiftKey),
-    f: () => view.fit(history.present.parts),
+    f: showAll,
     e: () => nudge(up, e.shiftKey),
     q: () => nudge(times(up, -1), e.shiftKey),
     PageUp: () => nudge(up, e.shiftKey),
@@ -368,7 +409,9 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
   rotate: (e) => rotateParts(e.shiftKey),
   tip: (e) => tipParts(e.shiftKey),
   delete: remove,
-  fit: () => view.fit(history.present.parts),
+  fit: showAll,
+  build: () => steps.isOpen() && openSteps(false),
+  plan: () => steps.isOpen() || openSteps(true),
 }
 for (const [id, action] of Object.entries(onClick)) button(id).addEventListener('click', action)
 file.addEventListener('change', openFile)
@@ -411,7 +454,7 @@ async function loadLibrary() {
     return response.json()
   }
   const parts: Part[] = await Promise.all(((await read('index.json')) as string[]).map((id) => read(`${id}.json`)))
-  const pictures = drawThumbnails(parts)
+  for (const [id, picture] of drawThumbnails(parts)) pictures.set(id, picture)
   for (const part of parts) {
     library.set(part.id, part)
     const item = document.createElement('li')
@@ -443,5 +486,5 @@ if (import.meta.env.DEV) {
     const placed = history.present.parts.find((p) => p.id === id)!
     return view.project(inWorld(library.get(placed.part)!.connectors[connector], placed).at)
   }
-  Object.assign(window, { studio: { locate, library, project: () => history.present, joints: () => findJoints(history.present.parts, library) } })
+  Object.assign(window, { studio: { locate, library, project: () => history.present, joints: () => findJoints(history.present.parts, library), steps: steps.look } })
 }

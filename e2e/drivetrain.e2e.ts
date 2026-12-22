@@ -41,7 +41,7 @@ test('builds a drivetrain by hand', async ({ page }, info) => {
   await studio.orbit(0, 160)
   const low = [
     await studio.attach('1x1 Connector Pin', corner, [12.7, -3.175, -19.05]),
-    await studio.attach('1x1 Connector Pin', corner, [0, -3.175, -6.35]),
+    await studio.attach('1x1 Connector Pin', corner, [0, -3.175, -19.05]),
   ]
   // The right side is the left side copied, so remember it before building across.
   await studio.press('ControlOrMeta+a', 'ControlOrMeta+c')
@@ -71,5 +71,10 @@ test('builds a drivetrain by hand', async ({ page }, info) => {
   const [xs, ys, zs] = [0, 1, 2].map((i) => [...new Set(wheels.map((w) => w[i]))])
   expect([wheels.length, xs.length, ys.length, zs.length]).toEqual([4, 2, 1, 2])
   expect(Math.abs(ys[0] - 63.66 / 2)).toBeLessThan(0.5)
+
+  // It can really be put together: nothing overlaps or is trapped.
+  await page.getByRole('button', { name: 'Steps', exact: true }).click()
+  await expect(page.locator('#steps button')).toHaveCount(11)
+  await expect(page.locator('#problems')).toBeEmpty()
   expect(errors).toEqual([])
 })

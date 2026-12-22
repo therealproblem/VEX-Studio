@@ -203,7 +203,7 @@ test('a saved file opens again, and a bad file changes nothing', async ({ page }
   expect(await studio.project()).toEqual(before)
 
   await upload('notes.json', Buffer.from('{"hello": 1}'))
-  await expect(message()).toContainText('not a brick studio project')
+  await expect(message()).toContainText('not a VEX Studio project')
   expect(await studio.project()).toEqual(before)
 
   const unknown = { ...before, parts: [...before.parts, { ...before.parts[0], id: 99, part: '228-0000' }] }
