@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import type { Connector } from './connectors.ts'
 import type { Part } from './part.ts'
 import type { PlacedPart, Pose } from './project.ts'
-import { canJoin, findJoints, follow, inWorld, join, joinedTo, pullOff, type Joint } from './snap.ts'
+import { canJoin, findJoints, follow, inWorld, join, joinedTo, pullOff, rowEnds, type Joint } from './snap.ts'
 import { compose, dot, NO_TURN, turn, type Vec3 } from './vec.ts'
 
 const hole = (at: Vec3, extra: Partial<Connector> = {}): Connector => ({ kind: 'hole', at, dir: [0, 0, 1], side: [1, 0, 0], through: true, ...extra })
@@ -79,6 +79,16 @@ test('only matching kinds and sizes join', () => {
   const wheel = (kind: 'rim' | 'tire', size: number): Connector => ({ ...hole([0, 0, 0]), kind, size })
   expect(canJoin(wheel('rim', 44), wheel('tire', 44))).toBe(true)
   expect(canJoin(wheel('rim', 44), wheel('tire', 64))).toBe(false)
+})
+
+test('a part makes a row if one end fits straight into the other', () => {
+  const row = (...connectors: Connector[]) => !!rowEnds({ connectors } as Part)
+  const socket = (dir: Vec3, through = false) => hole([0, 0, -3.175], { dir, through })
+  expect(row(pin(3.175), socket([0, 0, -1]))).toBe(true)
+  expect(row(pin(3.175), socket([0, 0, 1], true))).toBe(true)
+  expect(row(pin(3.175), socket([0, 0, 1]))).toBe(false) // a closed hole that opens the wrong way
+  expect(row(pin(3.175), socket([0, 1, 0], true))).toBe(false) // round a corner
+  for (const { connectors } of library.values()) expect(row(...connectors)).toBe(false)
 })
 
 test('finds joints wherever the model is, and none once parts separate', () => {

@@ -93,13 +93,23 @@
     {"kind": "pin", "at": [0, 0, 23.105], "dir": [0, 0, 1], "side": [1, 0, 0], "tip": true}
   ]},
 
+  {"id": "228-2500-232", "teeth": 8},
+  {"id": "228-2500-233", "teeth": 16},
+  {"id": "228-2500-235", "teeth": 24},
+  {"id": "228-2500-236", "teeth": 32},
+  {"id": "228-2500-237", "teeth": 40},
+
   {"id": "228-2500-230", "connectors": [
-    {"kind": "rim", "size": 2, "at": [0, 0, 0], "dir": [1, 0, 0], "side": [0, 1, 0], "through": true},
-    {"kind": "tire", "size": 2, "at": [0, 0, -6.35], "dir": [1, 0, 0], "side": [0, 1, 0], "through": true}
+    {"kind": "rim", "size": 2, "lean": 0, "at": [0, 0, 0], "dir": [1, 0, 0], "side": [0, 1, 0], "through": true},
+    {"kind": "rim", "size": 3.2, "at": [0, 0, 0], "dir": [1, 0, 0], "side": [0, 1, 0], "through": true},
+    {"kind": "tire", "size": 2, "lean": 0, "at": [0, 0, -6.35], "dir": [-1, 0, 0], "side": [0, 1, 0], "through": true},
+    {"kind": "tire", "size": 4.4, "at": [0, 0, -6.35], "dir": [-1, 0, 0], "side": [0, 1, 0], "through": true}
   ]},
   {"id": "228-2500-231", "connectors": [
-    {"kind": "rim", "size": 2, "at": [0, 0, 0], "dir": [1, 0, 0], "side": [0, 1, 0], "through": true},
-    {"kind": "tire", "size": 2, "at": [0, 0, -6.35], "dir": [1, 0, 0], "side": [0, 1, 0], "through": true},
+    {"kind": "rim", "size": 2, "lean": 0, "at": [0, 0, 0], "dir": [1, 0, 0], "side": [0, 1, 0], "through": true},
+    {"kind": "rim", "size": 3.2, "at": [0, 0, 0], "dir": [1, 0, 0], "side": [0, 1, 0], "through": true},
+    {"kind": "tire", "size": 2, "lean": 0, "at": [0, 0, -6.35], "dir": [-1, 0, 0], "side": [0, 1, 0], "through": true},
+    {"kind": "tire", "size": 4.4, "at": [0, 0, -6.35], "dir": [-1, 0, 0], "side": [0, 1, 0], "through": true},
     {"kind": "hole", "at": [-6.35, 6.35, 0], "dir": [0, 1, 0], "side": [1, 0, 0], "through": true},
     {"kind": "hole", "at": [6.35, 6.35, 0], "dir": [0, 1, 0], "side": [1, 0, 0], "through": true}
   ]}

@@ -283,6 +283,14 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     return reach > 0 && fromCamera < limit ? raycaster.ray.at(reach, new THREE.Vector3()).toArray() : null
   }
 
+  /** The point from `from` to `to` that is closest to what the pointer is over. */
+  function onLine(x: number, y: number, from: Vec3, to: Vec3): Vec3 {
+    aim(x, y)
+    const spot = new THREE.Vector3()
+    raycaster.ray.distanceSqToSegment(new THREE.Vector3(...from), new THREE.Vector3(...to), undefined, spot)
+    return spot.toArray()
+  }
+
   /** Canvas position of a point, and its distance from the camera. */
   function project(at: Vec3) {
     const point = new THREE.Vector3(...at)
@@ -491,7 +499,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     redraw()
   }
 
-  return { show, showPorts, setStyle, setDark, pick, onLevel, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, picture, showFloor, controls }
+  return { show, showPorts, setStyle, setDark, pick, onLevel, onLine, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, picture, showFloor, controls }
 }
 
 /** Draws a small picture of each part for the palette. */

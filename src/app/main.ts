@@ -1,11 +1,11 @@
 import { addLengths, CABLE, fitCables, layCables, LENGTHS, openPorts, samePort } from '../core/cables.ts'
 import { isWords, language, partName, searchWords, setLanguage, t, type Language } from '../core/language.ts'
 import type { Part, PartListing } from '../core/part.ts'
-import { commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo, type Camera, type History, type PlacedPart, type PortRef, type Project } from '../core/project.ts'
+import { commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo, type Camera, type History, type PlacedPart, type PortRef, type Pose, type Project } from '../core/project.ts'
 import { HALF_PITCH } from '../core/shape.ts'
-import { findJoints, follow, inWorld, joinedTo, pullOff } from '../core/snap.ts'
+import { findJoints, follow, inWorld, joinedTo, pullOff, rowEnds } from '../core/snap.ts'
 import { add, compose, NO_TURN, times, turn, type Vec3 } from '../core/vec.ts'
-import { aimCarry, carriedParts, HIDDEN_SNAP_DISTANCE, SNAP_DISTANCE, startCarry, turnCarry, type Carry } from './carry.ts'
+import { aimCarry, carriedParts, HIDDEN_SNAP_DISTANCE, SNAP_DISTANCE, startCarry, stretchCarry, turnCarry, type Carry } from './carry.ts'
 import type { Style } from './drawing.ts'
 import { createManual } from './manual.ts'
 import { createPlanner } from './planner.ts'
@@ -109,7 +109,9 @@ function render() {
         ? t('Now click the port for the other end. Drag to look around, Tab next port, Esc stop.')
         : t('Click a port to plug the cable in. Drag to look around, Tab next port, Esc stop.')
     : carry
-    ? t('Click to place. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
+    ? canStretch()
+      ? t('Click to place one, or drag to lay a row. Right-drag to look around. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
+      : t('Click to place. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
     : !nothing
       ? t('Drag to move. Shift-drag splits it: what you pull away from stays. Arrow keys nudge, E and Q raise and lower, R rotate, T tip over, Y roll sideways.')
       : selected.size
@@ -270,13 +272,18 @@ function pickUp(kind: Carry['kind'], parts: PlacedPart[], lead: PlacedPart, grab
   aim()
 }
 
+/** Whether dragging lays a row of the held part, as with chain links. */
+const canStretch = () => carry?.kind === 'new' && !!rowEnds(library.get(carry.lead.part)!)
+
 function aim() {
-  if (carry) aimCarry(carry, view, library, pointer.x, pointer.y)
+  if (carry && press?.row) stretchCarry(carry, press.row, view, library, pointer.x, pointer.y)
+  else if (carry) aimCarry(carry, view, library, pointer.x, pointer.y)
   render()
 }
 
 /** Lets go of the held parts, keeping them where they are or putting everything back. */
 function drop(keep: boolean) {
+  if (press) press.row = null
   wanted = null
   wiring = null
   if (!carry) return render()
@@ -450,8 +457,11 @@ const showAll = () => {
 // ---- Pointer
 
 type Hit = ReturnType<typeof view.pick>
-/** `hit` is what was under the pointer, and `part` the same if it can be dragged. Cables can't. */
-let press: { x: number; y: number; hit: Hit; part: Hit; moved: boolean } | null = null
+/**
+ * `hit` is what was under the pointer, and `part` the same if it can be dragged. Cables can't.
+ * `row` is where the held part was, if dragging lays a row of it.
+ */
+let press: { x: number; y: number; hit: Hit; part: Hit; row: Pose | null; moved: boolean } | null = null
 
 /** What comes along when a part is Shift-dragged from where it was pressed to where the pointer is now. */
 function pulledParts(id: number, from: { x: number; y: number }) {
@@ -476,10 +486,11 @@ canvas.addEventListener(
     if (e.button !== 0) return
     const hit = carry || wiring || mode !== 'build' ? null : view.pick(pointer.x, pointer.y)
     const isCable = history.present.cables?.some((c) => c.id === hit?.id)
-    press = { ...pointer, hit, part: isCable ? null : hit, moved: false }
-    // Dragging a part moves it. Dragging anywhere else turns the camera.
-    view.controls.enabled = !press.part
-    if (press.part) canvas.setPointerCapture(e.pointerId) // so letting go outside the view still counts
+    if (canStretch()) aim()
+    press = { ...pointer, hit, part: isCable ? null : hit, row: canStretch() ? carry!.pose : null, moved: false }
+    // Dragging a part moves it or lays a row of it. Dragging anywhere else turns the camera.
+    view.controls.enabled = !press.part && !press.row
+    if (!view.controls.enabled) canvas.setPointerCapture(e.pointerId) // so letting go outside the view still counts
   },
   { capture: true },
 )
@@ -494,7 +505,7 @@ canvas.addEventListener('pointermove', (e) => {
     const parts = !e.shiftKey ? selectedPiece() : selected.size > 1 ? selectedParts() : pulledParts(id, press)
     pickUp('move', parts, parts.find((p) => p.id === id)!, at)
   }
-  if (carry && (!press || press.part)) aim()
+  if (carry && (!press || press.part || (press.row && press.moved))) aim()
   if (wiring && !press) aimCable()
 })
 
@@ -504,7 +515,7 @@ canvas.addEventListener('pointerup', (e) => {
   press = null
   view.controls.enabled = true
   if (e.button !== 0 || !done) return
-  if (carry?.kind === 'move') return drop(true)
+  if (carry?.kind === 'move' || (done.row && done.moved)) return drop(true)
   if (wiring) {
     aimCable()
     return done.moved ? undefined : plugIn()
@@ -522,6 +533,7 @@ canvas.addEventListener('pointerup', (e) => {
 })
 
 canvas.addEventListener('pointercancel', () => {
+  if (press?.row) carry!.parts = [carry!.lead]
   press = null
   view.controls.enabled = true
   if (carry?.kind === 'move') drop(false)

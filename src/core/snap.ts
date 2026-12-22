@@ -19,6 +19,15 @@ export function canJoin(a: Connector, b: Connector): boolean {
   return male.size === female.size && (female.through || male.tip === true)
 }
 
+/** The two ends that let a part join its own kind in a straight row, as chain links do. */
+export function rowEnds({ connectors }: Part): { male: Connector; female: Connector } | undefined {
+  for (const male of connectors.filter(isMale))
+    for (const female of connectors) {
+      const along = dot(male.dir, female.dir)
+      if (canJoin(male, female) && (female.through ? Math.abs(along) : -along) > 0.999) return { male, female }
+    }
+}
+
 export const inWorld = (c: Connector, pose: Pose): Connector => ({
   ...c,
   at: add(pose.position, rotate(pose.rotation, c.at)),
@@ -39,18 +48,28 @@ export interface JoinOptions {
 export function join(own: Connector, pose: Pose, target: Connector, { view, flip, spin }: JoinOptions): Pose {
   const female = isMale(own) ? target : own
   const now = rotate(pose.rotation, own.dir)
+  const lean = target.lean ?? own.lean
   let dir = times(target.dir, -1)
-  if (female.through) {
+  if (female.through && lean !== 0) {
     const wanted = own.kind === 'pin' ? view : now
     if (dot(dir, wanted) < 0 !== flip) dir = times(dir, -1)
   }
   let rotation = compose(turnBetween(now, dir), pose.rotation)
 
-  // Turn to the nearest quarter turn from the target, which squares up shafts and keeps parts on the grid.
   const side = rotate(rotation, own.side)
   const angle = Math.atan2(dot(cross(side, target.side), dir), dot(side, target.side))
   const quarter = Math.PI / 2
-  rotation = compose(turn(dir, angle - quarter * Math.round(angle / quarter) + spin), rotation)
+  let by = angle + spin
+  // Turn to the nearest quarter turn from the target, which squares up shafts and keeps parts on the grid.
+  if (lean === undefined) by -= quarter * Math.round(angle / quarter)
+  else if (lean) {
+    // Chain bends from gap to gap. Each quarter turn of spin takes the link one step out instead, first to straight on.
+    const out = lean * (spin / quarter - 1)
+    // A link always goes outside the sprocket, but a sprocket can go on either side of a chain.
+    const half = target.lean ? 0 : Math.round(angle / Math.PI)
+    by = angle - Math.PI * half + (target.lean ? out : out * dot(dir, target.dir) * (half % 2 ? 1 : -1))
+  }
+  rotation = compose(turn(dir, by), rotation)
   return { rotation, position: tidy(add(target.at, rotate(rotation, own.at), -1)) }
 }
 

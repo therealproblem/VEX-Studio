@@ -4,7 +4,7 @@ import { add, anySide, cross, distance, dot, flatten, length, times, unit, type 
 /**
  * A point where one part can join another.
  * hole takes pin or shaft, socket takes shaft, tire takes rim.
- * Chain links use rim and tire too: the hinge bar on one end turns inside the eyes of the next link.
+ * Chain uses rim and tire too. A link's bar turns inside the eyes of the next link, and both ends fit the gaps of a sprocket.
  */
 export interface Connector {
   kind: 'hole' | 'pin' | 'socket' | 'shaft' | 'rim' | 'tire'
@@ -20,6 +20,8 @@ export interface Connector {
   tip?: boolean
   /** Millimetres. Only rims and tires have one, and both must match. */
   size?: number
+  /** Chain: how far a link here leans in from straight on, in radians. 0 on the next link, half a tooth in a sprocket's gaps. */
+  lean?: number
 }
 
 /** Millimetres, all measured from the VEX IQ CAD. */

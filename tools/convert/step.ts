@@ -3,7 +3,7 @@ import { Color } from 'three'
 import { alignSockets, findConnectors, type Connector } from '../../src/core/connectors.ts'
 import type { Part } from '../../src/core/part.ts'
 import { HALF_PITCH, type Mesh } from '../../src/core/shape.ts'
-import { add, anySide, mean, type Vec3 } from '../../src/core/vec.ts'
+import { add, anySide, mean, times, type Vec3 } from '../../src/core/vec.ts'
 import { kitColor } from './colors.ts'
 
 export interface PartEntry {
@@ -12,6 +12,8 @@ export interface PartEntry {
   file: string
   /** For wheels: what this part joins, the shared diameter, and where, if that isn't the part's centre. */
   wheel?: { kind: 'rim' | 'tire'; size: number; at?: Vec3[] }
+  /** Sprockets: how many. A chain link fits in each gap between two teeth. */
+  teeth?: number
   /** Snap points for shapes the finder can't read. */
   connectors?: Connector[]
   /** Id of a part with the same snap points, for shapes the finder can't read. */
@@ -63,7 +65,7 @@ export function readStep(name: string, step: Uint8Array, { recolor = {}, paint =
 }
 
 /** Turns one STEP file into a single light mesh with its snap points. */
-export function convertStep({ id, name, wheel, connectors: known, recolor, paint }: PartEntry, step: Uint8Array): Part {
+export function convertStep({ id, name, wheel, connectors: known, recolor, paint, teeth = 0 }: PartEntry, step: Uint8Array): Part {
   const bodies = readStep(name, step, { recolor, paint })
   const whole: Mesh = { positions: [], normals: [], indices: [], faces: [] }
   const colors: Part['colors'] = []
@@ -98,16 +100,24 @@ export function convertStep({ id, name, wheel, connectors: known, recolor, paint
       connectors.push({ kind: wheel.kind, size: wheel.size, at, dir, side: anySide(dir), through: true })
   }
 
+  const gaps = Array.from({ length: teeth }, (_, i): Connector[] => {
+    const turned = (2 * Math.PI * i) / teeth
+    const side: Vec3 = [Math.cos(turned), Math.sin(turned), 0]
+    // Chain hinges are half a pitch apart, measured straight from one gap to the next.
+    const gap = { at: times(side, HALF_PITCH / 2 / Math.sin(Math.PI / teeth)), dir: [0, 0, 1] as Vec3, side, through: true, lean: Math.PI / teeth }
+    return [{ kind: 'tire', size: 3.2, ...gap }, { kind: 'rim', size: 4.4, ...gap }]
+  }).flat()
+
   const round = (v: number) => Math.round(v * 1e4) / 1e4 + 0
   const tidy = (v: Vec3) => v.map(round) as Vec3
+  const tidied = (c: Connector): Connector => ({ ...c, at: tidy(c.at), dir: tidy(c.dir), side: tidy(c.side) })
   return {
     id,
     name,
     box: [tidy(low), tidy(high)],
-    // Sorted so that stepping through a beam's holes runs along the beam.
-    connectors: connectors
-      .map((c): Connector => ({ ...c, at: tidy(c.at), dir: tidy(c.dir), side: tidy(c.side) }))
-      .sort((a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1] || a.at[2] - b.at[2]),
+    // Sorted so that stepping through a beam's holes runs along the beam. A sprocket's gaps come last, because the first
+    // snap point is the one that lines the part up with the grid.
+    connectors: [...connectors.map(tidied).sort((a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1] || a.at[2] - b.at[2]), ...gaps.map(tidied)],
     colors,
     positions: whole.positions.map(round),
     normals: whole.normals.map(round),

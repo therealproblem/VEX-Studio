@@ -2,8 +2,8 @@ import type { Connector } from '../core/connectors.ts'
 import type { Part } from '../core/part.ts'
 import type { PlacedPart, Pose } from '../core/project.ts'
 import { HALF_PITCH } from '../core/shape.ts'
-import { canJoin, findJoints, follow, inWorld, join } from '../core/snap.ts'
-import { add, compose, distance, dot, inverse, rotate, type Quat, type Vec3 } from '../core/vec.ts'
+import { canJoin, findJoints, follow, inWorld, join, rowEnds } from '../core/snap.ts'
+import { add, compose, distance, dot, inverse, rotate, times, turn, type Quat, type Vec3 } from '../core/vec.ts'
 import type { View } from './view.ts'
 
 /** Pixels between the pointer and a snap point. */
@@ -12,6 +12,8 @@ export const SNAP_DISTANCE = 28
 export const HIDDEN_SNAP_DISTANCE = 10
 /** Checking whether a point is hidden is slow, and zoomed out there can be hundreds near the pointer. */
 const SIGHT_CHECKS = 5
+/** Parts one drag can lay in a row. Towards the horizon, a few pixels are metres. */
+const LONGEST_ROW = 200
 
 /** Parts being held by the pointer. One of them leads: it does the snapping and the rest follow. */
 export interface Carry {
@@ -23,6 +25,8 @@ export interface Carry {
   /** How the lead part is turned while it isn't snapped to anything. */
   rotation: Quat
   spin: number
+  /** The same for chain in a sprocket's gap. It isn't kept for the next link, which usually bends around again. */
+  gapSpin: number
   flip: boolean
   /** Which of the lead's fitting snap points to use. Tab steps through them. */
   grip: number
@@ -32,6 +36,8 @@ export interface Carry {
   targets: Connector[]
   pose: Pose
   snappedAt: Vec3 | null
+  /** How far the lead leans in at the sprocket gap it is snapped to. 0 anywhere else. */
+  lean: number
 }
 
 export function startCarry(
@@ -57,12 +63,14 @@ export function startCarry(
     grabbed,
     rotation: lead.rotation,
     spin: 0,
+    gapSpin: 0,
     flip: false,
     grip: 0,
     own,
     targets: rest.flatMap((p) => freeInModel(p).filter((c) => own.some((o) => canJoin(o, c))).map((c) => inWorld(c, p))),
     pose: lead,
     snappedAt: null,
+    lean: 0,
   }
 }
 
@@ -90,7 +98,8 @@ function findTarget(carry: Carry, view: View, x: number, y: number): Connector |
     const { x: left, y: top, depth, visible } = view.project(spot)
     const off = Math.hypot(left - x, top - y)
     // Depth only settles near ties, such as two beams with their holes lined up.
-    return visible && off < SNAP_DISTANCE ? [{ target, spot, off, score: off + depth * 0.3 }] : []
+    // At a hinge that is on a sprocket, the gap wins, so the next link bends around too.
+    return visible && off < SNAP_DISTANCE ? [{ target, spot, off, score: off + depth * 0.3 - (target.lean ? 1 : 0) }] : []
   })
   near.sort((a, b) => a.score - b.score)
   const held = new Set(carry.parts.map((p) => p.id))
@@ -104,7 +113,8 @@ export function aimCarry(carry: Carry, view: View, library: Map<string, Part>, x
   if (target) {
     const fits = fitting(carry, target)
     const grip = fits[((carry.grip % fits.length) + fits.length) % fits.length]
-    const options = { view: view.lookFrom(target.at), flip: carry.flip, spin: carry.spin }
+    carry.lean = target.lean || grip.lean || 0
+    const options = { view: view.lookFrom(target.at), flip: carry.flip, spin: carry.lean ? carry.gapSpin : carry.spin }
     carry.pose = join(grip, { position: [0, 0, 0], rotation: carry.rotation }, target, options)
     carry.snappedAt = target.at
     return
@@ -127,6 +137,53 @@ export function aimCarry(carry: Carry, view: View, library: Map<string, Part>, x
   carry.pose = { rotation: carry.rotation, position: [snap(at[0]) - grip[0], height, snap(at[2]) - grip[2]] }
 }
 
+/**
+ * Lays a row of the held part from `start`, where it was when the drag began, to the pointer.
+ * The row turns in quarter turns: around the joint if the part is snapped to something, otherwise level with the floor.
+ * From a sprocket it leaves straight on, one way or the other.
+ */
+export function stretchCarry(carry: Carry, start: Pose, view: View, library: Map<string, Part>, x: number, y: number) {
+  const { male, female } = rowEnds(library.get(carry.lead.part)!)!
+  const step = add(male.at, female.at, -1)
+  const isJoint = (c: Connector) => carry.snappedAt !== null && distance(inWorld(c, start).at, carry.snappedAt) < 0.01
+  const joint = carry.own.find(isJoint)
+  const axis = joint ? inWorld(joint, start).dir : ([0, 1, 0] as Vec3)
+  const center = carry.snappedAt ?? inWorld(female, start).at
+  // A row grows from the end that isn't taken. With both ends free it can go either way, which makes up for half the turns.
+  const ways = isJoint(female) ? [1] : isJoint(male) ? [-1] : [1, -1]
+
+  let turns = [0, 1, 2, 3].slice(0, 4 / ways.length).map((quarter) => turn(axis, (quarter * Math.PI) / 2))
+  if (joint && carry.lean) {
+    const straight = turn(axis, carry.lean * (1 - carry.gapSpin / (Math.PI / 2)))
+    turns = [straight, compose(turn(rotate(straight, inWorld(joint, start).side), Math.PI), straight)]
+  }
+
+  let best = { miss: Infinity, pose: start, way: 1, count: 1 }
+  for (const by of turns) {
+    const pose = { rotation: compose(by, start.rotation), position: add(center, rotate(by, add(start.position, center, -1))) }
+    for (const way of ways) {
+      const from = inWorld(way > 0 ? female : male, pose).at
+      const along = times(rotate(pose.rotation, step), way)
+      // Pointing straight at or away from the camera, a tiny move would add a great many parts.
+      if (Math.abs(dot(along, view.lookFrom(from))) > 0.9 * distance(male.at, female.at)) continue
+      const to = view.onLine(x, y, from, add(from, along, LONGEST_ROW))
+      const spot = view.project(to)
+      const miss = Math.hypot(spot.x - x, spot.y - y)
+      const count = Math.max(1, Math.round(distance(from, to) / distance(male.at, female.at)))
+      if (miss < best.miss - 2) best = { miss, pose, way, count } // on a near tie, turn as little as possible
+    }
+  }
+
+  const { lead } = carry
+  carry.parts = Array.from({ length: best.count }, (_, i) => ({
+    ...lead,
+    id: lead.id + i,
+    position: add(lead.position, rotate(lead.rotation, step), i * best.way),
+  }))
+  // The next part handed out then carries straight on from the row.
+  Object.assign(carry, { pose: best.pose, rotation: best.pose.rotation, spin: 0, flip: false })
+}
+
 function lowest(shape: Part, rotation: Quat): number {
   const [low, high] = shape.box
   const heights = [low[0], high[0]].flatMap((x) =>
@@ -139,6 +196,6 @@ export const carriedParts = (carry: Carry): PlacedPart[] => carry.parts.map((p) 
 
 /** Turns held parts. Snapped parts turn around their joint instead of the axis given. */
 export function turnCarry(carry: Carry, by: Quat, radians: number) {
-  if (carry.snappedAt) carry.spin += radians
+  if (carry.snappedAt) carry[carry.lean ? 'gapSpin' : 'spin'] += radians
   else carry.rotation = compose(by, carry.rotation)
 }

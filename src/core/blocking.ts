@@ -178,8 +178,10 @@ export function findBlocking(parts: PlacedPart[], library: Map<string, Part>): B
     const slides: { x: number; y: number; reach: number }[] = []
     for (const { male, female } of joined ?? []) {
       const [peg, hole] = [male, female].map(([id, i]) => inWorld(shapeOf(id).connectors[i], byId.get(id)!))
-      if (Math.abs(dot(peg.dir, axis)) < 0.999) continue
-      if (peg.kind === 'rim') return false // a tire stretches over its hub, either way
+      const isAlong = Math.abs(dot(peg.dir, axis)) >= 0.999
+      // A tire stretches over its hub, either way. Chain links snap together from any side.
+      if (peg.kind === 'rim' && (isAlong || peg.lean === 0)) return false
+      if (!isAlong) continue
       // Only the opening lets the peg out, or lets the hole's own part away from the peg.
       if (!hole.through && dot(hole.dir, dir) > 0 !== (male[0] === a)) return true
       const reach = (peg.kind === 'pin' ? SLIDES_WITHIN.pin : SLIDES_WITHIN.shaft) / CELL
@@ -215,16 +217,19 @@ export function findBlocking(parts: PlacedPart[], library: Map<string, Part>): B
     return all
   }
 
-  /** The parts `id` is joined to, and the directions those joints let it slide. */
+  /** The parts `id` is joined to, and the directions those joints let it leave. */
   const neighbours = new Map(parts.map((p) => [p.id, new Set<number>()]))
   const slides = new Map<number, Vec3[]>()
   for (const { male, female } of joints) {
     const { dir } = inWorld(shapeOf(male[0]).connectors[male[1]], byId.get(male[0])!)
-    for (const [id, other] of [[male[0], female[0]], [female[0], male[0]]]) {
+    for (const [[id, own], [other]] of [[male, female], [female, male]]) {
       neighbours.get(id)!.add(other)
       const known = slides.get(id) ?? []
       slides.set(id, known)
-      if (!known.some((d) => Math.abs(dot(d, dir)) > 0.999)) known.push(tidy(dir), tidy(times(dir, -1)))
+      const { side, lean } = inWorld(shapeOf(id).connectors[own], byId.get(id)!)
+      // Chain links also come off outwards, which is the only way beside a sprocket's teeth.
+      for (const way of lean === 0 ? [dir, side] : [dir])
+        if (!known.some((d) => Math.abs(dot(d, way)) > 0.999)) known.push(tidy(way), tidy(times(way, -1)))
     }
   }
 
