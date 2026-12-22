@@ -660,6 +660,9 @@ for (const [name, color] of Object.entries(COLORS)) {
 /** Each text that stays on the page, as a function that puts it in the chosen language. */
 const labels: (() => void)[] = []
 
+/** Names the keys in a tooltip as they are on this computer's keyboard. */
+const withKeys = (tip: string) => (navigator.platform.startsWith('Mac') ? tip.replace('Ctrl+', 'Cmd+').replace('Alt+', 'Option+') : tip)
+
 /** Finds the English texts in part of the page, so they follow the language from now on. */
 function findLabels(root: Element) {
   const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
@@ -670,7 +673,7 @@ function findLabels(root: Element) {
   for (const element of [root, ...root.querySelectorAll('*')])
     for (const name of ['aria-label', 'data-tip', 'placeholder']) {
       const english = element.getAttribute(name) ?? ''
-      if (isWords(english)) labels.push(() => element.setAttribute(name, t(english)))
+      if (isWords(english)) labels.push(() => element.setAttribute(name, withKeys(t(english))))
     }
 }
 

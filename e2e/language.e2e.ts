@@ -7,7 +7,7 @@ const leftovers = (page: Page) =>
     const texts = [document.body.innerText]
     for (const e of document.querySelectorAll('body *'))
       if (e.checkVisibility()) for (const name of ['aria-label', 'data-tip', 'placeholder', 'alt']) texts.push(e.getAttribute(name) ?? '')
-    const known = /VEX(IQ|U)?|Studio|Robotics|Shift|Ctrl|Alt|Delete|Backspace|Esc|Tab|PDF|English|VIQC|VRC|LED|MHz|mm|Hexcalator|Skyhook|Zip|Flyer|3D|XL|DP/g
+    const known = /VEX(IQ|U)?|Studio|Robotics|Shift|Ctrl|Cmd|Alt|Option|Delete|Backspace|Esc|Tab|PDF|English|VIQC|VRC|LED|MHz|mm|Hexcalator|Skyhook|Zip|Flyer|3D|XL|DP/g
     return texts.flatMap((text) => text.replace(known, '').match(/[A-Za-z]{2,}/g) ?? [])
   })
 
@@ -54,6 +54,17 @@ test('the whole app switches to Chinese and back without losing work', async ({ 
   await expect(page.getByRole('button', { name: '搭建', exact: true })).toBeVisible()
   await expect(page.locator('#palette summary').first()).toContainText('梁')
 })
+
+for (const [platform, undo, earlier] of [['MacIntel', 'Cmd+Z', 'Option+'], ['Win32', 'Ctrl+Z', 'Alt+']])
+  test(`tooltips name the keys of ${platform}`, async ({ page }) => {
+    await page.addInitScript((value) => Object.defineProperty(navigator, 'platform', { value }), platform)
+    await new Studio(page).open()
+    await expect(page.locator('#undo')).toHaveAttribute('data-tip', `Undo (${undo})`)
+    await expect(page.locator('#earlier')).toHaveAttribute('data-tip', `Move earlier (${earlier}Up)`)
+    await page.getByRole('button', { name: '中文' }).click()
+    await expect(page.locator('#undo')).toHaveAttribute('data-tip', `撤销 (${undo})`)
+    await expect(page.locator('#earlier')).toHaveAttribute('data-tip', `前移 (${earlier}↑)`)
+  })
 
 test.describe('in a Chinese browser', () => {
   test.use({ locale: 'zh-CN' })
