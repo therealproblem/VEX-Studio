@@ -1,6 +1,7 @@
 import { asParts, cablesAddedIn, cablesWithin, layCables } from '../core/cables.ts'
 import { mergeStep, moveStep, splitStep } from '../core/edit-steps.ts'
 import { guideLines, movedBy } from '../core/explode.ts'
+import { language, partName, t } from '../core/language.ts'
 import type { Part } from '../core/part.ts'
 import type { PlacedPart, Project, Step } from '../core/project.ts'
 import { findJoints, type Joint } from '../core/snap.ts'
@@ -90,17 +91,17 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
       const now = steps[at]
       const [picture, title, detail, trouble] = ['img', 'strong', 'span span', 'em'].map((part) => item.querySelector<HTMLElement>(part)!)
       item.querySelector('button')!.setAttribute('aria-current', String(at === (chosen ?? -1)))
-      title.textContent = now ? titleOf(now, at) : 'Whole robot'
-      const count = `${parts.size} ${parts.size === 1 ? 'part' : 'parts'}`
+      title.textContent = now ? titleOf(now, at) : t('Whole robot')
+      const count = parts.size === 1 ? t('1 part') : t('{0} parts', parts.size)
       const list = now ? describe([...partsOf(now.parts), ...asParts(cablesAddedIn(steps, at, project?.cables))], library) : count
-      detail.textContent = now?.joins === undefined ? list : [`Join piece ${now.joins} on`, list].filter(Boolean).join(', ')
+      detail.textContent = now?.joins === undefined ? list : [t('Join piece {0} on', now.joins), list].filter(Boolean).join(t(', '))
       picture.hidden = !now?.parts.length
       if (now?.parts.length) (picture as HTMLImageElement).src = pictures.get(parts.get(now.parts[0])!.part)!
       /** Names the parts, unless it is all of them. */
-      const which = (ids: number[]) => (ids.length === now?.parts.length ? '' : `: ${describe(partsOf(ids), library)}`)
+      const which = (ids: number[]) => (ids.length === now?.parts.length ? '' : t(': {0}', describe(partsOf(ids), library)))
       trouble.textContent = [
-        blocked?.has(at) && `Can't get in here${which(blocked.get(at)!)}. Move this step earlier.`,
-        floating?.has(at) && `Nothing to attach to yet${which(floating.get(at)!)}. Move this step later.`,
+        blocked?.has(at) && t("Can't get in here{0}. Move this step earlier.", which(blocked.get(at)!)),
+        floating?.has(at) && t('Nothing to attach to yet{0}. Move this step later.', which(floating.get(at)!)),
       ]
         .filter(Boolean)
         .join(' ')
@@ -117,7 +118,7 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
   /** Tick boxes to choose which parts of a step to split off. Clicking a part in the 3D view ticks it too. */
   function renderPicks(ids: number[]) {
     picks.hidden = ids.length < 2
-    const key = ids.join()
+    const key = `${language} ${ids}`
     if (picks.dataset.ids !== key) {
       picks.dataset.ids = key
       const boxes = get('pick-list')
@@ -126,7 +127,7 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
           const label = document.createElement('label')
           const box = Object.assign(document.createElement('input'), { type: 'checkbox', value: String(id) })
           box.addEventListener('change', () => pick(id))
-          label.append(box, `${i + 1}. ${library.get(parts.get(id)!.part)!.name}`)
+          label.append(box, `${i + 1}. ${partName(library.get(parts.get(id)!.part)!)}`)
           return label
         }),
       )
@@ -136,11 +137,12 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
   }
 
   function renderNotice() {
-    const { stuck, loose } = answer!.plan
+    if (!answer) return void (notice.textContent = parts.size ? t('Working out the steps…') : t('Nothing here yet. Build something first.'))
+    const { stuck, loose } = answer.plan
     notice.textContent = [
-      stuck.length && `These parts hold each other in place, so I can't tell how they go together: ${describe(partsOf(stuck), library)}. They are outlined. Check whether they overlap.`,
-      brokenSteps(answer!.plan),
-      loose.length && `Not joined to the rest: ${describe(partsOf(loose), library)}.`,
+      stuck.length && t("These parts hold each other in place, so I can't tell how they go together: {0}. They are outlined. Check whether they overlap.", describe(partsOf(stuck), library)),
+      brokenSteps(answer.plan),
+      loose.length && t('Not joined to the rest: {0}.', describe(partsOf(loose), library)),
     ]
       .filter(Boolean)
       .join(' ')
@@ -194,7 +196,7 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
       slider.value = '0'
       parts = new Map(next.parts.filter((p) => library.has(p.part)).map((p) => [p.id, p]))
       joints = findJoints([...parts.values()], library)
-      notice.textContent = parts.size ? 'Working out the steps…' : 'Nothing here yet. Build something first.'
+      renderNotice()
     }
     if (isSame && next.steps) steps = next.steps
     if (chosen !== null && chosen >= steps.length) chosen = null
@@ -216,7 +218,7 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
         console.error(error)
         if (project !== next) return
         project = null
-        notice.textContent = 'Something went wrong while working out the steps. Go back to Build, then try Steps again.'
+        notice.textContent = t('Something went wrong while working out the steps. Go back to Build, then try Steps again.')
       },
     )
   }
@@ -266,6 +268,11 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
       if (list.contains(document.activeElement)) list.querySelector<HTMLElement>('[aria-current=true]')!.focus()
     },
     fit: () => view.fit(withCables(idsNow())),
+    /** Shows everything again in the chosen language. */
+    translate() {
+      render()
+      if (project) renderNotice()
+    },
     /** A click on a part in the 3D view picks it, if it is one of several new ones in the chosen step. */
     click(id: number | undefined) {
       const ids = step()?.parts ?? []

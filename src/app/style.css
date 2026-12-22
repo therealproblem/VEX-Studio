@@ -266,8 +266,12 @@ aside {
   padding: 0.1rem;
   font-weight: 400;
 }
+#language {
+  margin-left: auto;
+}
 #split-off,
-#print {
+#print,
+#language {
   padding: 0.35rem 0.75rem;
 }
 canvas {

@@ -1,4 +1,5 @@
 import { CABLE, layCables, openPorts, samePort } from '../core/cables.ts'
+import { isWords, language, partName, searchWords, setLanguage, t, type Language } from '../core/language.ts'
 import type { Part, PartListing } from '../core/part.ts'
 import { commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo, type Camera, type History, type PlacedPart, type PortRef, type Project } from '../core/project.ts'
 import { HALF_PITCH } from '../core/shape.ts'
@@ -11,6 +12,7 @@ import { createStepsPanel } from './steps-panel.ts'
 import { createView } from './view.ts'
 
 const STORE = 'vex-studio.project'
+const LANGUAGE_STORE = 'vex-studio.language'
 const COLORS = { White: '#f2f2f2', Grey: '#9a9da1', Black: '#2b2d30', Red: '#d22630', Orange: '#ff8200', Yellow: '#ffcd00', Green: '#00933b', Blue: '#0077c8', Purple: '#5f259f', Pink: '#e0458b' }
 
 const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
@@ -46,18 +48,24 @@ let pointer = { x: 0, y: 0 }
 
 // ---- Drawing the current state
 
-const say = (text: string) => (get('message').textContent = text)
+let said = () => ''
+/** Shows a message. It is asked for again when the language changes. */
+function say(message: typeof said) {
+  said = message
+  get('message').textContent = said()
+}
+const sayNothing = () => say(() => '')
 
 function render() {
   const count = history.present.parts.length
-  get('saved').textContent = `${count} ${count === 1 ? 'part' : 'parts'}. ${saveState}`
+  get('saved').textContent = t('{0}. {1}', count === 1 ? t('1 part') : t('{0} parts', count), saveState && t(saveState))
   button('undo').disabled = !history.past.length
   button('redo').disabled = !history.future.length
   if (mode !== 'build') {
     get('hint').textContent =
       mode === 'steps'
-        ? 'Pick a step, or use the arrow keys. Drag to look around, scroll to zoom. Esc goes back to building.'
-        : 'This is how the manual prints. Change steps and views under Steps. Esc goes back to building.'
+        ? t('Pick a step, or use the arrow keys. Drag to look around, scroll to zoom. Esc goes back to building.')
+        : t('This is how the manual prints. Change steps and views under Steps. Esc goes back to building.')
     return
   }
 
@@ -88,23 +96,23 @@ function render() {
   get('hint').textContent = wiring
     ? !spots.length
       ? wiring.from
-        ? 'Nothing to connect it to. A cable goes between the Robot Brain and a motor or sensor. Esc stop.'
-        : 'No free ports. Add a Robot Brain and a motor or sensor first. Esc stop.'
+        ? t('Nothing to connect it to. A cable goes between the Robot Brain and a motor or sensor. Esc stop.')
+        : t('No free ports. Add a Robot Brain and a motor or sensor first. Esc stop.')
       : wiring.from
-        ? 'Now click the port for the other end. Drag to look around, Tab next port, Esc stop.'
-        : 'Click a port to plug the cable in. Drag to look around, Tab next port, Esc stop.'
+        ? t('Now click the port for the other end. Drag to look around, Tab next port, Esc stop.')
+        : t('Click a port to plug the cable in. Drag to look around, Tab next port, Esc stop.')
     : carry
-    ? 'Click to place. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.'
+    ? t('Click to place. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
     : !nothing
-      ? 'Drag to move. Shift-drag splits it: what you pull away from stays. Arrow keys nudge, E and Q raise and lower, R rotate, T tip over, Y roll sideways.'
+      ? t('Drag to move. Shift-drag splits it: what you pull away from stays. Arrow keys nudge, E and Q raise and lower, R rotate, T tip over, Y roll sideways.')
       : selected.size
-        ? 'Press Delete to unplug this cable.'
-        : 'Pick a part on the left. Drag empty space to look around, scroll to zoom.'
+        ? t('Press Delete to unplug this cable.')
+        : t('Pick a part on the left. Drag empty space to look around, scroll to zoom.')
 }
 
 // ---- Saving
 
-let saveState = ''
+let saveState: '' | 'Saving…' | 'Saved in this browser' | 'NOT saved in this browser. Use Save file.' = ''
 let saveTimer = 0
 let lastSaved: Project = EMPTY
 
@@ -133,7 +141,7 @@ function setHistory(next: History) {
 }
 
 const change = (next: Project) => {
-  say('')
+  sayNothing()
   setHistory(commit(history, next))
 }
 
@@ -162,7 +170,12 @@ const shapesIn = ({ parts, cables }: Project) => [...parts.map((p) => p.part), .
 function mentionMissing(project: Project) {
   const missing = project.parts.filter((p) => !library.has(p.part))
   if (missing.length)
-    say(`${missing.length} ${missing.length === 1 ? 'part' : 'parts'} can't be shown. Missing from your library: ${[...new Set(missing.map((p) => p.part))].join(', ')}`)
+    say(() => {
+      const names = [...new Set(missing.map((p) => p.part))].join(t(', '))
+      return missing.length === 1
+        ? t("1 part can't be shown. Missing from your library: {0}", names)
+        : t("{0} parts can't be shown. Missing from your library: {1}", missing.length, names)
+    })
 }
 
 async function restore() {
@@ -177,7 +190,7 @@ async function restore() {
     mentionMissing(history.present)
   } catch (error) {
     localStorage.setItem(`${STORE}.damaged`, text) // keep it: the next save would overwrite it
-    say(`Your last project couldn't be opened. ${(error as Error).message}`)
+    say(() => t("Your last project couldn't be opened. {0}", (error as Error).message))
   }
 }
 
@@ -198,11 +211,11 @@ async function openFile() {
     await loadShapes(shapesIn(project))
     drop(false)
     change(project)
-    say(`Opened ${chosen.name}. Undo brings back what you had.`)
+    say(() => t('Opened {0}. Undo brings back what you had.', chosen.name))
     mentionMissing(project)
     view.fit(project.parts)
   } catch (error) {
-    say((error as Error).message)
+    say(() => (error as Error).message)
   }
 }
 
@@ -259,7 +272,7 @@ async function takeNew(part: string) {
   if (wanted !== part) return // something else was picked or done meanwhile
   if (!library.has(part)) {
     drop(false)
-    return say("That part couldn't be loaded. Try it again.")
+    return say(() => t("That part couldn't be loaded. Try it again."))
   }
   if (part === CABLE) {
     wanted = null
@@ -369,7 +382,7 @@ function nudge(by: Vec3, fine: boolean) {
 
 function travel(step: typeof undo) {
   drop(false)
-  say('')
+  sayNothing()
   setHistory(step(history))
 }
 
@@ -377,7 +390,7 @@ function setMode(next: typeof mode) {
   if (next === mode) return
   drop(false)
   selected = new Set()
-  say('')
+  sayNothing()
   if (mode === 'build') buildView = view.getCamera()
   if (mode === 'steps') steps.close()
   if (mode === 'manual') manual.close()
@@ -557,7 +570,7 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
     drop(false)
     if (!history.present.parts.length) return
     change(EMPTY)
-    say('Started a new project. Undo brings back the old one.')
+    say(() => t('Started a new project. Undo brings back the old one.'))
   },
   open: () => file.click(),
   save: saveFile,
@@ -574,6 +587,10 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
   plan: () => setMode('steps'),
   book: () => setMode('manual'),
   print: () => window.print(),
+  language: () => {
+    chooseLanguage(language === 'en' ? 'zh-CN' : 'en')
+    localStorage.setItem(LANGUAGE_STORE, language)
+  },
 }
 for (const [id, action] of Object.entries(onClick)) button(id).addEventListener('click', action)
 file.addEventListener('change', openFile)
@@ -587,13 +604,43 @@ for (const [name, color] of Object.entries(COLORS)) {
   button('original').before(swatch)
 }
 
+/** Each text that stays on the page, as a function that puts it in the chosen language. */
+const labels: (() => void)[] = []
+
+/** Finds the English texts in part of the page, so they follow the language from now on. */
+function findLabels(root: Element) {
+  const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  for (let node = texts.nextNode() as Text | null; node; node = texts.nextNode() as Text | null) {
+    const [text, english, whole] = [node, node.data.trim(), node.data]
+    if (isWords(english)) labels.push(() => (text.data = whole.replace(english, t(english))))
+  }
+  for (const element of [root, ...root.querySelectorAll('*')])
+    for (const name of ['aria-label', 'data-tip', 'placeholder']) {
+      const english = element.getAttribute(name) ?? ''
+      if (isWords(english)) labels.push(() => element.setAttribute(name, t(english)))
+    }
+}
+
+function chooseLanguage(next: Language) {
+  setLanguage(next)
+  document.documentElement.lang = next
+  // The button offers the other language, in that language.
+  const other = next === 'en' ? 'zh-CN' : 'en'
+  Object.assign(button('language'), { lang: other, textContent: other === 'en' ? 'English' : '中文' })
+  for (const translate of labels) translate()
+  say(said)
+  if (mode === 'steps') steps.translate()
+  if (mode === 'manual') manual.open(history.present)
+  render()
+}
+
 search.addEventListener('input', () => {
   const words = search.value.toLowerCase().split(/\s+/).filter(Boolean)
   // Short numbers are sizes. Only longer ones are looked for in the part number too.
-  const matches = (name: string, id: string) => words.every((w) => name.includes(w) || (w.length > 2 && id.includes(w)))
+  const matches = ({ search, part }: DOMStringMap) => words.every((w) => search!.includes(w) || (w.length > 2 && part!.includes(w)))
   for (const group of palette.querySelectorAll('details')) {
     const items = [...group.querySelectorAll('li')]
-    for (const item of items) item.hidden = !matches(item.textContent!.toLowerCase(), item.querySelector('button')!.dataset.part!)
+    for (const item of items) item.hidden = !matches(item.querySelector('button')!.dataset)
     const found = items.filter((item) => !item.hidden).length
     group.querySelector('small')!.textContent = String(found)
     group.hidden = !found
@@ -609,10 +656,14 @@ search.addEventListener('input', () => {
 window.addEventListener('pagehide', saveNow)
 document.addEventListener('visibilitychange', () => document.hidden && saveNow())
 window.addEventListener('storage', (e) => {
-  if (e.key === STORE) say('This project was changed in another tab. Reload to see it, or keep working here to replace it.')
+  if (e.key === STORE) say(() => t('This project was changed in another tab. Reload to see it, or keep working here to replace it.'))
 })
 
 // ---- Start
+
+findLabels(document.body)
+const chosen = localStorage.getItem(LANGUAGE_STORE) ?? navigator.language
+chooseLanguage(chosen.startsWith('zh') ? 'zh-CN' : 'en')
 
 /** Lists the parts by group. Only names and thumbnails: a shape is loaded when its part is first used. */
 function fillPalette(listings: PartListing[]) {
@@ -625,17 +676,21 @@ function fillPalette(listings: PartListing[]) {
       const item = document.createElement('li')
       const choose = document.createElement('button')
       const picture = document.createElement('img')
+      const label = new Text(partName(part))
+      labels.push(() => (label.data = partName(part)))
       choose.dataset.part = part.id
+      choose.dataset.search = searchWords(part)
       choose.setAttribute('aria-pressed', 'false')
       picture.loading = 'lazy'
       picture.src = pictures.get(part.id)!
       picture.alt = ''
-      choose.append(picture, part.name)
+      choose.append(picture, label)
       choose.addEventListener('click', () => takeNew(part.id))
       item.append(choose)
       list.append(item)
     }
     group.append(heading, list)
+    findLabels(heading)
     palette.append(group)
   }
 }
@@ -645,11 +700,11 @@ try {
   for (const { id } of listings) pictures.set(id, `/vex-cad/parts/${id}.png`)
   await restore()
   fillPalette(listings)
-  render()
+  chooseLanguage(language) // for the parts just listed
   showAll()
 } catch (error) {
   console.error(error)
-  say('No parts to show. Run "npm run convert" first, then reload.')
+  say(() => t('No parts to show. Run "npm run convert" first, then reload.'))
 }
 
 // Lets the browser test find a snap point on screen.

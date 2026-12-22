@@ -1,4 +1,5 @@
 import { asParts, cablesAddedIn, cablesWithin, layCables } from '../core/cables.ts'
+import { isWords, language, partName, t } from '../core/language.ts'
 import type { Part } from '../core/part.ts'
 import { alike, type PlacedPart, type Project } from '../core/project.ts'
 import { addedIn, builtBy } from '../core/steps.ts'
@@ -17,6 +18,9 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
   /** What the pages show, or are being drawn for. */
   let project: Project | null = null
   let isDone = false
+  let drawnIn = language
+  /** Goes up with each drawing, so one that is no longer wanted knows to stop. */
+  let turn = 0
 
   const element = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string, ...content: (Node | string)[]) => {
     const made = document.createElement(tag)
@@ -30,8 +34,9 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
     const rows = alike(parts).map((same) => {
       const [{ part, color }] = same
       const picture = Object.assign(new Image(), { src: pictures.get(part)!, alt: '' })
-      const details = [color && (colorNames.get(color) ?? color), hasNumbers && part].filter(Boolean).join(', ')
-      return element('li', '', picture, element('b', '', `${same.length} ×`), element('span', '', library.get(part)!.name, element('small', '', details)))
+      const colorName = color && (colorNames.get(color) ?? color)
+      const details = [colorName && isWords(colorName) ? t(colorName) : colorName, hasNumbers && part].filter(Boolean).join(t(', '))
+      return element('li', '', picture, element('b', '', `${same.length} ×`), element('span', '', partName(library.get(part)!), element('small', '', details)))
     })
     return element('ul', rows.length > 9 ? 'needed small' : 'needed', ...rows)
   }
@@ -47,14 +52,14 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
     pages.replaceChildren()
   }
 
-  async function draw(next: Project) {
-    const isWanted = () => project === next
+  async function draw(next: Project, own: number) {
+    const isWanted = () => own === turn
     const parts = new Map(next.parts.filter((p) => library.has(p.part)).map((p) => [p.id, p]))
-    if (!parts.size) return void (note.textContent = 'Nothing here yet. Build something first.')
-    note.textContent = 'Drawing the pages…'
+    if (!parts.size) return void (note.textContent = t('Nothing here yet. Build something first.'))
+    note.textContent = t('Drawing the pages…')
     const answer = await plan(next)
     const { steps } = answer.plan
-    const numberOf = (page: number) => element('span', '', `${page} of ${steps.length + 1}`)
+    const numberOf = (page: number) => element('span', '', t('{0} of {1}', page, steps.length + 1))
     for (const [i, step] of steps.entries()) {
       if (!isWanted()) return
       const fresh = addedIn(steps, i)
@@ -64,27 +69,27 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
       for (const c of cables) if (c.ends.some((end) => fresh.has(end.part))) fresh.add(c.id)
       const url = URL.createObjectURL(await view.picture([...standing, ...layCables(cables, standing, library)], fresh, step.camera, PICTURE.width, PICTURE.height))
       if (!isWanted()) return URL.revokeObjectURL(url)
-      const picture = Object.assign(new Image(), { src: url, alt: `The robot after step ${i + 1}, with the new parts outlined` })
+      const picture = Object.assign(new Image(), { src: url, alt: t('The robot after step {0}, with the new parts outlined', i + 1) })
       const needed = [
-        ...(step.joins === undefined ? [] : [element('p', 'needed', `Join piece ${step.joins} on.`)]),
+        ...(step.joins === undefined ? [] : [element('p', 'needed', t('Join piece {0} on.', step.joins))]),
         ...(step.joins === undefined || plugIn.length ? [partsList([...step.parts.map((id) => parts.get(id)!), ...asParts(plugIn)], false)] : []),
       ]
       const foot = element('p', 'foot', numberOf(i + 1))
       await addPage(element('section', 'page', element('h2', '', titleOf(step, i)), ...needed, element('div', 'shot', picture), foot))
     }
     if (!isWanted()) return
-    const all = [...parts.values(), ...asParts(cablesWithin(next.cables, new Set(parts.keys())))].sort((a, b) => library.get(a.part)!.name.localeCompare(library.get(b.part)!.name, 'en', { numeric: true }))
-    const title = element('h2', '', `All parts (${all.length})`)
-    await addPage(element('section', 'page all', title, partsList(all, true), element('p', 'foot', element('span', '', 'Unofficial. Not made or approved by VEX Robotics.'), numberOf(steps.length + 1))))
+    const all = [...parts.values(), ...asParts(cablesWithin(next.cables, new Set(parts.keys())))].sort((a, b) => partName(library.get(a.part)!).localeCompare(partName(library.get(b.part)!), language, { numeric: true }))
+    const title = element('h2', '', t('All parts ({0})', all.length))
+    await addPage(element('section', 'page all', title, partsList(all, true), element('p', 'foot', element('span', '', t('Unofficial. Not made or approved by VEX Robotics.')), numberOf(steps.length + 1))))
     if (!isWanted()) return
     isDone = true
     print.disabled = false
     const missing = next.parts.length - parts.size
     const { stuck } = answer.plan
     note.textContent = [
-      `${steps.length + 1} pages.`,
-      brokenSteps(answer.plan) || (stuck.length && "Some parts overlap, so step 1 can't be right."),
-      missing && `${missing} parts are missing from your library, so they are left out.`,
+      t('{0} pages.', steps.length + 1),
+      brokenSteps(answer.plan) || (stuck.length && t("Some parts overlap, so step 1 can't be right.")),
+      missing && t('{0} parts are missing from your library, so they are left out.', missing),
     ]
       .filter(Boolean)
       .join(' ')
@@ -93,20 +98,26 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
   return {
     open(next: Project) {
       view.setStyle('instructions')
-      if (project === next && isDone) return // nothing changed since it was drawn
+      if (project === next && isDone && drawnIn === language) return // nothing changed since it was drawn
       project = next
       isDone = false
+      drawnIn = language
+      const own = ++turn
       print.disabled = true
       clear()
-      draw(next).catch((error) => {
+      draw(next, own).catch((error) => {
         console.error(error)
-        if (project !== next) return
+        if (own !== turn) return
         project = null
-        note.textContent = 'Something went wrong while making the manual. Go back to Steps, then try Manual again.'
+        note.textContent = t('Something went wrong while making the manual. Go back to Steps, then try Manual again.')
       })
     },
     close() {
-      if (!isDone) project = null // stop drawing: the view is needed elsewhere
+      if (!isDone) {
+        // Stop drawing: the view is needed elsewhere.
+        project = null
+        turn++
+      }
       view.setStyle('standard')
     },
   }

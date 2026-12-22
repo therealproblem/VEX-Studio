@@ -1,5 +1,6 @@
 import { portsOf } from './cables.ts'
 import { areSound, dropFromSteps } from './edit-steps.ts'
+import { t } from './language.ts'
 import { distance, type Quat, type Vec3 } from './vec.ts'
 
 export interface Pose {
@@ -87,10 +88,10 @@ export function parseProject(text: string): Project {
   try {
     data = JSON.parse(text)
   } catch {
-    throw new Error('This is not a VEX Studio project file.')
+    throw new Error(t('This is not a VEX Studio project file.'))
   }
-  if (data?.kit !== 'vexiq' || !Array.isArray(data.parts)) throw new Error('This is not a VEX Studio project file.')
-  if (data.version !== 1) throw new Error('This project was saved by a newer version of the app.')
+  if (data?.kit !== 'vexiq' || !Array.isArray(data.parts)) throw new Error(t('This is not a VEX Studio project file.'))
+  if (data.version !== 1) throw new Error(t('This project was saved by a newer version of the app.'))
   const numbers = (value: unknown, count: number) =>
     Array.isArray(value) && value.length === count && value.every((v) => Number.isFinite(v) && Math.abs(v) < 1e6)
   const ids = new Set<number>()
@@ -104,14 +105,14 @@ export function parseProject(text: string): Project {
       numbers(p.rotation, 4) &&
       Math.abs(Math.hypot(...p.rotation) - 1) < 1e-3 &&
       (p.color === undefined || /^#[0-9a-f]{6}$/i.test(p.color))
-    if (!ok) throw new Error(`Part ${i + 1} in this file is damaged, so the project was not opened.`)
+    if (!ok) throw new Error(t('Part {0} in this file is damaged, so the project was not opened.', i + 1))
     ids.add(p.id)
     return { id: p.id, part: p.part, position: p.position, rotation: p.rotation, ...(p.color && { color: p.color }) }
   })
   const project: Project = { ...EMPTY, parts }
 
   if (data.cables !== undefined) {
-    const broken = new Error('The cables in this file are damaged, so the project was not opened.')
+    const broken = new Error(t('The cables in this file are damaged, so the project was not opened.'))
     if (!Array.isArray(data.cables)) throw broken
     const partOf = new Map<number, string>(parts.map((p: PlacedPart) => [p.id, p.part]))
     const taken = new Set<string>()
@@ -130,7 +131,7 @@ export function parseProject(text: string): Project {
   }
   if (data.steps === undefined) return project
 
-  const damaged = new Error('The build steps in this file are damaged, so the project was not opened.')
+  const damaged = new Error(t('The build steps in this file are damaged, so the project was not opened.'))
   if (!Array.isArray(data.steps)) throw damaged
   const steps = data.steps.map((s: any): Step => {
     const { piece, parts, joins, name, camera } = s ?? {}
