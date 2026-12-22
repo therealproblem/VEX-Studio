@@ -1,3 +1,4 @@
+import { portsOf } from './cables.ts'
 import { areSound, dropFromSteps } from './edit-steps.ts'
 import { distance, type Quat, type Vec3 } from './vec.ts'
 
@@ -33,17 +34,30 @@ export interface Step {
   camera?: Camera
 }
 
+/** A port on a placed part: the part's id, and which of its ports. */
+export interface PortRef {
+  part: number
+  port: number
+}
+
+export interface Cable {
+  /** Never the same as a part's id. */
+  id: number
+  ends: [PortRef, PortRef]
+}
+
 export interface Project {
   version: 1
   kit: 'vexiq'
   parts: PlacedPart[]
+  cables?: Cable[]
   /** The build steps, once the user has changed them. Until then they are worked out from the parts. */
   steps?: Step[]
 }
 
 export const EMPTY: Project = { version: 1, kit: 'vexiq', parts: [] }
 
-export const nextId = (project: Project) => project.parts.reduce((top, p) => Math.max(top, p.id), 0) + 1
+export const nextId = (project: Project) => [...project.parts, ...(project.cables ?? [])].reduce((top, p) => Math.max(top, p.id), 0) + 1
 
 /** Swaps in parts with a known id and adds the rest. */
 export function putParts(project: Project, parts: PlacedPart[]): Project {
@@ -56,10 +70,12 @@ export function putParts(project: Project, parts: PlacedPart[]): Project {
   return { ...project, parts: [...kept, ...incoming.values()] }
 }
 
-export function removeParts({ steps, ...project }: Project, ids: Set<number>): Project {
+/** Removes parts and cables. A cable also goes when a part it is plugged into does. */
+export function removeParts({ steps, cables, ...project }: Project, ids: Set<number>): Project {
   // Ids are used again, so the steps must not remember a part that is gone.
   const kept = steps && dropFromSteps(steps, ids)
-  return { ...project, parts: project.parts.filter((p) => !ids.has(p.id)), ...(kept?.length && { steps: kept }) }
+  const plugged = cables?.filter((c) => !ids.has(c.id) && !c.ends.some((end) => ids.has(end.part)))
+  return { ...project, parts: project.parts.filter((p) => !ids.has(p.id)), ...(plugged?.length && { cables: plugged }), ...(kept?.length && { steps: kept }) }
 }
 
 /** Groups parts that look the same: same shape, same colour. */
@@ -92,7 +108,27 @@ export function parseProject(text: string): Project {
     ids.add(p.id)
     return { id: p.id, part: p.part, position: p.position, rotation: p.rotation, ...(p.color && { color: p.color }) }
   })
-  if (data.steps === undefined) return { ...EMPTY, parts }
+  const project: Project = { ...EMPTY, parts }
+
+  if (data.cables !== undefined) {
+    const broken = new Error('The cables in this file are damaged, so the project was not opened.')
+    if (!Array.isArray(data.cables)) throw broken
+    const partOf = new Map<number, string>(parts.map((p: PlacedPart) => [p.id, p.part]))
+    const taken = new Set<string>()
+    const all = new Set(ids)
+    project.cables = data.cables.map((c: any): Cable => {
+      if (!Number.isSafeInteger(c?.id) || c.id <= 0 || all.has(c.id) || !Array.isArray(c.ends) || c.ends.length !== 2) throw broken
+      all.add(c.id)
+      const ends = c.ends.map((end: any): PortRef => {
+        const key = `${end?.part} ${end?.port}`
+        if (!Number.isSafeInteger(end?.port) || !portsOf(partOf.get(end.part) ?? '')[end.port] || taken.has(key)) throw broken
+        taken.add(key)
+        return { part: end.part, port: end.port }
+      })
+      return { id: c.id, ends }
+    })
+  }
+  if (data.steps === undefined) return project
 
   const damaged = new Error('The build steps in this file are damaged, so the project was not opened.')
   if (!Array.isArray(data.steps)) throw damaged
@@ -116,7 +152,7 @@ export function parseProject(text: string): Project {
     }
   })
   if (!areSound(steps, ids)) throw damaged
-  return { ...EMPTY, parts, steps }
+  return { ...project, steps }
 }
 
 export interface History {

@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
+import { isCableShape } from '../core/cables.ts'
 import type { Part } from '../core/part.ts'
 import type { Camera, PlacedPart } from '../core/project.ts'
 import { PITCH } from '../core/shape.ts'
@@ -148,6 +149,22 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   marker.renderOrder = 1
   scene.add(marker)
 
+  /** Dots on the ports a cable can go in. */
+  const dots = new THREE.InstancedMesh(new THREE.SphereGeometry(2.4, 16, 12), new THREE.MeshBasicMaterial({ color: '#1f5fbf' }), 0)
+  dots.frustumCulled = false
+  scene.add(dots)
+
+  function showPorts(spots: Vec3[]) {
+    if (dots.instanceMatrix.count < spots.length) {
+      dots.dispose()
+      dots.instanceMatrix = new THREE.InstancedBufferAttribute(new Float32Array(spots.length * 16), 16)
+    }
+    spots.forEach((at, i) => dots.setMatrixAt(i, new THREE.Matrix4().makeTranslation(...at)))
+    dots.count = spots.length
+    dots.instanceMatrix.needsUpdate = true
+    redraw()
+  }
+
   const guides = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.4, 0.4, 1, 8), drawnMaterial('#e0127c', true), 0)
   guides.geometry.setAttribute(MARK, new THREE.InstancedBufferAttribute(new Float32Array(2), 2, false, 1e9)) // the same for all
   scene.add(guides)
@@ -197,6 +214,19 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
         mesh.computeBoundingSphere()
       }
+    }
+
+    // Each cable has a shape of its own, which is no use once the cable has moved.
+    for (const [id, batch] of batches) {
+      if (!isCableShape(id) || batch.ids.length) continue
+      for (const mesh of batch.meshes) {
+        scene.remove(mesh)
+        mesh.dispose()
+        ;(mesh.material as THREE.Material).dispose()
+      }
+      for (const { geometry } of batch.layers) geometry.dispose()
+      batches.delete(id)
+      library.delete(id)
     }
 
     const corners: number[] = []
@@ -252,12 +282,12 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     return { x: ((point.x + 1) / 2) * canvas.clientWidth, y: ((1 - point.y) / 2) * canvas.clientHeight, depth, visible: point.z < 1 }
   }
 
-  /** Whether nothing but the parts in `ignore` hides a point. `slack` is how far inside its own part it may be, in mm. */
+  /** Whether nothing but cables and the parts in `ignore` hides a point. `slack` is how far inside its own part it may be, in mm. */
   function canSee(at: Vec3, slack: number, ignore: Set<number>): boolean {
     const away = new THREE.Vector3(...at).sub(camera.position)
     raycaster.set(camera.position, away.clone().normalize())
     raycaster.far = away.length() - slack
-    const hits = raycaster.intersectObjects([...batches.values()].flatMap((b) => b.meshes), false)
+    const hits = raycaster.intersectObjects([...batches].flatMap(([id, b]) => (isCableShape(id) ? [] : b.meshes)), false)
     raycaster.far = Infinity
     return hits.every((hit) => ignore.has(batches.get(hit.object.userData.part)!.ids[hit.instanceId!]))
   }
@@ -383,7 +413,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   }
   setStyle('standard')
 
-  return { show, setStyle, pick, onLevel, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, picture, showFloor, controls }
+  return { show, showPorts, setStyle, pick, onLevel, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, picture, showFloor, controls }
 }
 
 /** Draws a small picture of each part for the palette. */

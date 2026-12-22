@@ -1,3 +1,4 @@
+import { asParts, cablesAddedIn, cablesWithin, layCables } from '../core/cables.ts'
 import type { Part } from '../core/part.ts'
 import { alike, type PlacedPart, type Project } from '../core/project.ts'
 import { addedIn, builtBy } from '../core/steps.ts'
@@ -58,15 +59,21 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
       if (!isWanted()) return
       const fresh = addedIn(steps, i)
       const standing = [...builtBy(steps, i)].map((id) => parts.get(id)!)
-      const url = URL.createObjectURL(await view.picture(standing, fresh, step.camera, PICTURE.width, PICTURE.height))
+      const cables = cablesWithin(next.cables, new Set(standing.map((p) => p.id)))
+      const plugIn = cablesAddedIn(steps, i, next.cables)
+      for (const c of cables) if (c.ends.some((end) => fresh.has(end.part))) fresh.add(c.id)
+      const url = URL.createObjectURL(await view.picture([...standing, ...layCables(cables, standing, library)], fresh, step.camera, PICTURE.width, PICTURE.height))
       if (!isWanted()) return URL.revokeObjectURL(url)
       const picture = Object.assign(new Image(), { src: url, alt: `The robot after step ${i + 1}, with the new parts outlined` })
-      const needed = step.joins === undefined ? partsList(step.parts.map((id) => parts.get(id)!), false) : element('p', 'needed', `Join piece ${step.joins} on.`)
+      const needed = [
+        ...(step.joins === undefined ? [] : [element('p', 'needed', `Join piece ${step.joins} on.`)]),
+        ...(step.joins === undefined || plugIn.length ? [partsList([...step.parts.map((id) => parts.get(id)!), ...asParts(plugIn)], false)] : []),
+      ]
       const foot = element('p', 'foot', numberOf(i + 1))
-      await addPage(element('section', 'page', element('h2', '', titleOf(step, i)), needed, element('div', 'shot', picture), foot))
+      await addPage(element('section', 'page', element('h2', '', titleOf(step, i)), ...needed, element('div', 'shot', picture), foot))
     }
     if (!isWanted()) return
-    const all = [...parts.values()].sort((a, b) => library.get(a.part)!.name.localeCompare(library.get(b.part)!.name, 'en', { numeric: true }))
+    const all = [...parts.values(), ...asParts(cablesWithin(next.cables, new Set(parts.keys())))].sort((a, b) => library.get(a.part)!.name.localeCompare(library.get(b.part)!.name, 'en', { numeric: true }))
     const title = element('h2', '', `All parts (${all.length})`)
     await addPage(element('section', 'page all', title, partsList(all, true), element('p', 'foot', element('span', '', 'Unofficial. Not made or approved by VEX Robotics.'), numberOf(steps.length + 1))))
     if (!isWanted()) return

@@ -7,9 +7,9 @@ import { add, compose, distance, dot, inverse, rotate, type Quat, type Vec3 } fr
 import type { View } from './view.ts'
 
 /** Pixels between the pointer and a snap point. */
-const SNAP_DISTANCE = 28
+export const SNAP_DISTANCE = 28
 /** The same for points hidden behind a part, such as pins poking out of the back of a beam. */
-const HIDDEN_SNAP_DISTANCE = 10
+export const HIDDEN_SNAP_DISTANCE = 10
 /** Checking whether a point is hidden is slow, and zoomed out there can be hundreds near the pointer. */
 const SIGHT_CHECKS = 5
 

@@ -1,0 +1,92 @@
+import { expect, test } from 'vitest'
+import { BRAIN, CABLE, cablesAddedIn, isCableShape, layCables, openPorts } from './cables.ts'
+import type { Part } from './part.ts'
+import { EMPTY, nextId, parseProject, removeParts, type Cable, type PlacedPart, type Project, type Step } from './project.ts'
+import { distance, turn, type Vec3 } from './vec.ts'
+
+const MOTOR = '228-2560'
+const place = (id: number, part: string, position: Vec3, rotation: PlacedPart['rotation'] = [0, 0, 0, 1]): PlacedPart => ({ id, part, position, rotation })
+const parts = [place(1, BRAIN, [0, 0, 0]), place(2, MOTOR, [200, 80, 90], turn([0, 0, 1], 1)), place(3, MOTOR, [-150, 0, 40])]
+const cable = (id: number, port: number, to: number): Cable => ({ id, ends: [{ part: 1, port }, { part: to, port: 0 }] })
+const project: Project = { ...EMPTY, parts, cables: [cable(4, 0, 2), cable(5, 7, 3)] }
+
+/** A cable whose plug is one triangle, starting at the point that goes to the back of the port. */
+const fake = (id: string): Part => ({
+  id,
+  name: id,
+  box: [[0, 0, 0], [0, 0, 0]],
+  connectors: [],
+  positions: [-6.45, 2.2, -3.05, 6, 2, 0, 6, 0, 0],
+  normals: [0, 0, 1, 0, 0, 1, 0, 0, 1],
+  indices: [0, 1, 2, 0, 1, 2],
+  colors: [{ start: 0, count: 3, color: [0, 0, 0] }, { start: 3, count: 3, color: [1, 1, 1] }],
+})
+const library = () => new Map([BRAIN, MOTOR, CABLE].map((id) => [id, fake(id)]))
+
+test('a cable reaches from the back of one port to the back of the other, in one smooth piece', () => {
+  const shapes = library()
+  const [laid] = layCables(project.cables, parts, shapes)
+  expect(laid.id).toBe(4)
+  const { positions, normals, indices, colors } = shapes.get(laid.part)!
+  expect([...positions, ...normals].every(Number.isFinite)).toBe(true)
+  expect(colors.map((c) => c.count).reduce((a, b) => a + b)).toBe(indices.length)
+  const at = (i: number) => positions.slice(i * 3, i * 3 + 3) as Vec3
+  const plugs = positions.length / 3 - 6
+  expect(distance(at(plugs), [-35, 7, 24.2])).toBeLessThan(1e-6)
+  const [x, y] = [-15.78 * Math.cos(1) + 41.45 * Math.sin(1), -15.78 * Math.sin(1) - 41.45 * Math.cos(1)]
+  expect(distance(at(plugs + 3), [200 + x, 80 + y, 90])).toBeLessThan(1e-6)
+  // The cord never jumps or twists sharply from one ring of points to the next.
+  for (let i = 14; i < plugs; i++) expect(distance(at(i), at(i - 14))).toBeLessThan(15)
+  // Every triangle of the cord faces the same way as its normals.
+  for (let i = 0; i < colors[0].count; i += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => at(indices[i + k]))
+    const [u, v] = [b.map((n, k) => n - a[k]), c.map((n, k) => n - a[k])]
+    const facing = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    expect(facing.reduce((sum, n, k) => sum + n * normals[indices[i] * 3 + k], 0)).toBeGreaterThan(-1e-6)
+  }
+})
+
+test('a cable keeps its shape until something it is plugged into moves', () => {
+  const shapes = library()
+  const keys = (list: PlacedPart[]) => layCables(project.cables, list, shapes).map((p) => p.part)
+  const before = keys(parts)
+  expect(before.every(isCableShape)).toBe(true)
+  expect(keys(parts)).toEqual(before)
+  const after = keys(parts.map((p) => (p.id === 3 ? { ...p, position: [-150, 6.35, 40] } : p)))
+  expect([after[0] === before[0], after[1] === before[1]]).toEqual([true, false])
+  expect(keys(parts.slice(0, 2))).toEqual([before[0]])
+})
+
+test('a cable goes from the brain to something else, and each port takes one', () => {
+  const free = (from: { part: number; port: number } | null, cables: Cable[] = []) => openPorts(parts, cables, from).map((p) => p.part)
+  expect(free(null)).toHaveLength(14)
+  expect(free(null, project.cables)).toEqual(Array(10).fill(1))
+  expect(free({ part: 1, port: 3 })).toEqual([2, 3])
+  expect(free({ part: 2, port: 0 }, [cable(5, 7, 3)])).toEqual(Array(11).fill(1))
+})
+
+test('cables are saved, and go when a part they are plugged into goes', () => {
+  expect(parseProject(JSON.stringify(project))).toEqual(project)
+  expect(nextId(project)).toBe(6)
+  expect(removeParts(project, new Set([2])).cables).toEqual([cable(5, 7, 3)])
+  expect(removeParts(project, new Set([5])).cables).toEqual([cable(4, 0, 2)])
+  expect(removeParts(project, new Set([1]))).toEqual({ ...EMPTY, parts: parts.slice(1) })
+})
+
+test.each([
+  ['cables that are not a list', {}],
+  ['a cable with one end', [{ id: 4, ends: [{ part: 1, port: 0 }] }]],
+  ['a cable with the id of a part', [cable(2, 0, 2)]],
+  ['a port that is not there', [cable(4, 12, 2)]],
+  ['a part that is not there', [cable(4, 0, 9)]],
+  ['two cables in one port', [cable(4, 0, 2), cable(5, 0, 3)]],
+])('refuses %s', (_, cables) => {
+  expect(() => parseProject(JSON.stringify({ ...project, cables }))).toThrow('cables')
+})
+
+test('a cable is plugged in once both of its ends are there', () => {
+  const ids = (steps: Step[]) => steps.map((_, i) => cablesAddedIn(steps, i, project.cables).map((c) => c.id))
+  expect(ids([{ piece: 0, parts: [2] }, { piece: 0, parts: [1] }, { piece: 0, parts: [3] }])).toEqual([[], [4], [5]])
+  // Piece 1 already has cable 4 when it is joined on.
+  expect(ids([{ piece: 0, parts: [3] }, { piece: 1, parts: [1, 2] }, { piece: 0, parts: [], joins: 1 }])).toEqual([[], [4], [5]])
+})

@@ -1,3 +1,4 @@
+import { asParts, cablesAddedIn, cablesWithin, layCables } from '../core/cables.ts'
 import { mergeStep, moveStep, splitStep } from '../core/edit-steps.ts'
 import { guideLines, movedBy } from '../core/explode.ts'
 import type { Part } from '../core/part.ts'
@@ -48,6 +49,11 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
     if (!answer) return partsOf(ids)
     return [...movedNow(ids)].map(([id, by]) => ({ ...parts.get(id)!, position: add(parts.get(id)!.position, by) }))
   }
+  /** The same with the cables between them. Split apart, cables would only be in the way. */
+  function withCables(ids: Set<number>): PlacedPart[] {
+    const placed = standing(ids)
+    return slider.valueAsNumber ? placed : [...placed, ...layCables(project?.cables, placed, library)]
+  }
   const idsNow = () => (chosen === null ? new Set(parts.keys()) : builtBy(steps, chosen))
 
   // ---- Drawing the current state
@@ -56,7 +62,9 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
     const now = step()
     const ids = idsNow()
     const fresh = picked.size ? picked : now ? addedIn(steps, chosen!) : new Set(answer?.plan.stuck)
-    view.show(standing(ids), fresh, null, answer ? guideLines(joints, parts, movedNow(ids), library) : [])
+    const outlined = new Set(fresh)
+    if (now && !picked.size) for (const c of cablesWithin(project?.cables, ids)) if (c.ends.some((end) => fresh.has(end.part))) outlined.add(c.id)
+    view.show(withCables(ids), outlined, null, answer ? guideLines(joints, parts, movedNow(ids), library) : [])
 
     renderList()
     slider.disabled = !answer || steps.length < 2
@@ -84,7 +92,8 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
       item.querySelector('button')!.setAttribute('aria-current', String(at === (chosen ?? -1)))
       title.textContent = now ? titleOf(now, at) : 'Whole robot'
       const count = `${parts.size} ${parts.size === 1 ? 'part' : 'parts'}`
-      detail.textContent = !now ? count : now.joins !== undefined ? `Join piece ${now.joins} on` : describe(partsOf(now.parts), library)
+      const list = now ? describe([...partsOf(now.parts), ...asParts(cablesAddedIn(steps, at, project?.cables))], library) : count
+      detail.textContent = now?.joins === undefined ? list : [`Join piece ${now.joins} on`, list].filter(Boolean).join(', ')
       picture.hidden = !now?.parts.length
       if (now?.parts.length) (picture as HTMLImageElement).src = pictures.get(parts.get(now.parts[0])!.part)!
       /** Names the parts, unless it is all of them. */
@@ -141,8 +150,8 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
   function look() {
     const camera = step()?.camera
     if (camera) view.setCamera(camera)
-    else if (chosen === null) view.fit(standing(parts.keys()))
-    else view.fitClearly(standing(idsNow()))
+    else if (chosen === null) view.fit(withCables(new Set(parts.keys())))
+    else view.fitClearly(withCables(idsNow()))
   }
 
   // ---- Choosing and changing steps
@@ -256,7 +265,7 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
       choose(row ? row - 1 : null)
       if (list.contains(document.activeElement)) list.querySelector<HTMLElement>('[aria-current=true]')!.focus()
     },
-    fit: () => view.fit(standing(idsNow())),
+    fit: () => view.fit(withCables(idsNow())),
     /** A click on a part in the 3D view picks it, if it is one of several new ones in the chosen step. */
     click(id: number | undefined) {
       const ids = step()?.parts ?? []
