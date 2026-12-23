@@ -50,6 +50,10 @@ h1 {
 }
 #hint strong {
   display: inline-block;
+  max-width: max(8rem, 100vw - 68rem); /* a long name is cut short before the keys after it are */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
   margin-right: 0.35rem;
   padding: 0.1rem 0.6rem;
   color: #fff;

@@ -444,12 +444,13 @@ test('the bottom bar names what is selected', async ({ page }) => {
   const height = () => page.locator('#view').evaluate((e) => e.clientHeight)
   const before = await height()
   await placeAt('1x4 Beam', 0.3, 0.5)
-  await placeAt('3x3 Plate', 0.6, 0.6)
-  await expect(name).toHaveText('3x3 Plate')
+  await placeAt('1x4 Low Profile End Lock Beam', 0.6, 0.6)
+  await expect(name).toHaveText('1x4 Low Profile End Lock Beam')
   await expect(page.locator('#saved')).toContainText('Saved')
   expect(await height()).toBe(before) // parts would shift under the pointer
-  await expect(page.locator('#hint')).toContainText('Selected: 3x3 Plate Drag to move')
+  await expect(page.locator('#hint')).toContainText('Selected: 1x4 Low Profile End Lock Beam Drag to move')
   await expect(page.locator('#hint kbd')).toHaveText(['Shift', 'Arrow keys', 'E', 'Q', 'R', 'T', 'Y'])
+  expect(await page.locator('#hint').evaluate((e) => e.scrollWidth - e.clientWidth)).toBe(0) // none are cut off
   await studio.press('ControlOrMeta+a')
   await expect(name).toHaveText('2 parts')
   await studio.press('Escape')

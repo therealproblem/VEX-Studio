@@ -123,7 +123,7 @@ function render() {
         : t('Click to place one, or drag to lay a row. Right-drag to look around. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
       : t('Click to place. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
     : !nothing
-      ? t('Drag to move, Shift-drag to pull apart, double-click to select all joined parts. Arrow keys nudge, E and Q raise and lower, R rotate, T tip over, Y roll sideways.')
+      ? t('Drag to move (Shift splits), double-click for all joined. Arrow keys nudge, E up, Q down, R, T, Y turn.')
       : selected.size
         ? cableHint
         : t('Pick a part on the left. Drag empty space to look around, scroll to zoom.')
@@ -133,6 +133,7 @@ function render() {
   const [{ part }] = selectedParts()
   const name = document.createElement('strong')
   name.textContent = selected.size > 1 ? t('{0} parts', selected.size) : partName(library.get(part) ?? { id: part, name: part })
+  name.title = name.textContent // for when it doesn't fit
   get('hint').prepend(t('Selected:'), ' ', name, ' ')
 }
 
