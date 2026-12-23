@@ -430,18 +430,25 @@ test('a saved file opens again, and a bad file changes nothing', async ({ page }
   expect(await studio.project()).toEqual(unknown) // kept, so saving again doesn't lose it
 })
 
-test('the demos open from the menu under Open file, each in one piece', async ({ page }) => {
+test('the demos open from the menu under Open file, with nothing left loose', async ({ page }) => {
   await placeAt('1x4 Beam', 0.4, 0.5)
   const before = await studio.project()
-  for (const [name, parts] of [['Drivetrain', 31], ['Chain drive', 70]] as const) {
+  const demos = [
+    ['Clawbot', 205, 1],
+    ['BaseBot', 93, 1],
+    // The two rubber rings on the claw's fingers are stretched around them, which the app has no joint for.
+    ['Clawbot (1st generation)', 296, 3],
+    ['Drive base (1st generation)', 100, 1],
+  ] as const
+  for (const [name, parts, pieces] of demos) {
     await button('Open file').click()
     await button(name).click()
     await expect(message()).toHaveText(`Opened ${name}. Undo brings back what you had.`)
     await expect(page.locator('#files')).toBeHidden()
     expect((await studio.project()).parts).toHaveLength(parts)
-    expect(await studio.pieces()).toBe(1)
+    expect(await studio.pieces()).toBe(pieces)
   }
-  await studio.press('ControlOrMeta+z', 'ControlOrMeta+z')
+  await studio.press(...demos.map(() => 'ControlOrMeta+z'))
   expect(await studio.project()).toEqual(before)
 
   // Esc only closes the menu, and a file of your own is still one click away.

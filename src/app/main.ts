@@ -1,6 +1,3 @@
-// The demos are also what the browser tests build on.
-import chainDrive from '../../e2e/chain-drive.json?raw'
-import drivetrain from '../../e2e/drivetrain.json?raw'
 import { openAnchors, tieOf } from '../core/anchors.ts'
 import { addLengths, CABLE, fitCables, layCables, LENGTHS, openPorts, samePort } from '../core/cables.ts'
 import { isWords, language, partName, searchWords, setLanguage, t, type Language } from '../core/language.ts'
@@ -9,6 +6,10 @@ import { commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo,
 import { HALF_PITCH } from '../core/shape.ts'
 import { findJoints, follow, inWorld, joinedTo, pullOff, rowEnds } from '../core/snap.ts'
 import { add, compose, NO_TURN, times, turn, type Vec3 } from '../core/vec.ts'
+import basebot from '../demos/basebot.json?raw'
+import clawbotGen1 from '../demos/clawbot-gen1.json?raw'
+import clawbot from '../demos/clawbot.json?raw'
+import driveBaseGen1 from '../demos/drive-base-gen1.json?raw'
 import { aimCarry, carriedParts, HIDDEN_SNAP_DISTANCE, SNAP_DISTANCE, startCarry, stretchCarry, turnCarry, windCarry, type Carry } from './carry.ts'
 import type { Style } from './drawing.ts'
 import { startFall, type Fall } from './fall.ts'
@@ -739,8 +740,10 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
     say(() => t('Started a new project. Undo brings back the old one.'))
   },
   choose: () => file.click(),
-  drivetrain: () => void openProject(drivetrain, () => t('Drivetrain')),
-  'chain-drive': () => void openProject(chainDrive, () => t('Chain drive')),
+  clawbot: () => void openProject(clawbot, () => t('Clawbot')),
+  basebot: () => void openProject(basebot, () => t('BaseBot')),
+  'clawbot-gen1': () => void openProject(clawbotGen1, () => t('Clawbot (1st generation)')),
+  'drive-base-gen1': () => void openProject(driveBaseGen1, () => t('Drive base (1st generation)')),
   save: saveFile,
   undo: () => travel(undo),
   redo: () => travel(redo),
