@@ -21,6 +21,7 @@ import { cableTrouble } from './words.ts'
 const STORE = 'vex-studio.project'
 const LANGUAGE_STORE = 'vex-studio.language'
 const THEME_STORE = 'vex-studio.theme'
+const STYLE_STORE = 'vex-studio.style'
 const COLORS = { White: '#f2f2f2', Grey: '#9a9da1', Black: '#2b2d30', Red: '#d22630', Orange: '#ff8200', Yellow: '#ffcd00', Green: '#00933b', Blue: '#0077c8', Purple: '#5f259f', Pink: '#e0458b' }
 
 const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
@@ -37,7 +38,9 @@ const library = new Map<string, Part>()
 /** Thumbnail of every part there is, loaded or not. */
 const pictures = new Map<string, string>()
 const view = createView(canvas, library)
-view.setStyle(stylePicker.value as Style) // browsers can bring back the last choice on reload
+const savedStyle = localStorage.getItem(STYLE_STORE)
+if ([...stylePicker.options].some((o) => o.value === savedStyle)) stylePicker.value = savedStyle!
+view.setStyle(stylePicker.value as Style)
 const plan = createPlanner(library)
 const steps = createStepsPanel(view, library, pictures, plan, (next) => {
   const { steps: _, ...project } = history.present
@@ -771,6 +774,7 @@ stylePicker.addEventListener('change', () => {
   if (mode === 'steps') steps.render()
   if (mode === 'manual') manual.open(history.present)
   render()
+  localStorage.setItem(STYLE_STORE, stylePicker.value)
 })
 lengthPicker.addEventListener('change', () => {
   const picked = pickedCable()!

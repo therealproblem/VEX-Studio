@@ -59,6 +59,17 @@ test('the dark theme changes the app but not the manual', async ({ page }, info)
   expect(await background(page, 'body')).toBe(WHITE)
 })
 
+test('the style is kept in a new tab', async ({ page, context }) => {
+  await new Studio(page).open()
+  await page.getByLabel('Style').selectOption('blueprint')
+  const tab = await context.newPage()
+  await new Studio(tab).open()
+  await expect(tab.getByLabel('Style')).toHaveValue('blueprint')
+  const picture = await tab.locator('#view').screenshot()
+  await tab.getByLabel('Style').selectOption('standard')
+  expect((await tab.locator('#view').screenshot()).equals(picture)).toBe(false)
+})
+
 test('the 3D view stays light in the steps', async ({ page }, info) => {
   const studio = new Studio(page)
   await studio.open()
