@@ -7,6 +7,7 @@ import { findJoints, follow, inWorld, joinedTo, pullOff, rowEnds } from '../core
 import { add, compose, NO_TURN, times, turn, type Vec3 } from '../core/vec.ts'
 import { aimCarry, carriedParts, HIDDEN_SNAP_DISTANCE, SNAP_DISTANCE, startCarry, stretchCarry, turnCarry, windCarry, type Carry } from './carry.ts'
 import type { Style } from './drawing.ts'
+import { startFall, type Fall } from './fall.ts'
 import { createManual } from './manual.ts'
 import { createPlanner } from './planner.ts'
 import { createStepsPanel } from './steps-panel.ts'
@@ -39,7 +40,7 @@ const steps = createStepsPanel(view, library, pictures, plan, (next) => {
   change(next ? { ...project, steps: next } : project)
 })
 const manual = createManual(view, library, pictures, plan, new Map(Object.entries(COLORS).map(([name, color]) => [color, name])))
-let mode: 'build' | 'steps' | 'manual' = 'build'
+let mode: 'build' | 'steps' | 'manual' | 'gravity' = 'build'
 /** Where the camera stood when building was last left. */
 let buildView: Camera | null = null
 let history: History = { past: [], present: EMPTY, future: [] }
@@ -50,6 +51,8 @@ let wanted: string | null = null
 /** While cables are being plugged in: the port the next one starts from, and the one being pointed at. */
 let wiring: { from: PortRef | null; over: PortRef | null } | null = null
 let copied: PlacedPart[] = []
+/** The robot as it falls, once gravity has started. */
+let fall: Fall | null = null
 let pointer = { x: 0, y: 0 }
 
 // ---- Drawing the current state
@@ -77,8 +80,11 @@ function render() {
     showHint(
       mode === 'steps'
         ? t('Pick a step, or use the arrow keys. Drag to look around, scroll to zoom. Esc goes back to building.')
-        : t('This is how the manual prints. Change steps and views under Steps. Esc goes back to building.'),
+        : mode === 'manual'
+          ? t('This is how the manual prints. Change steps and views under Steps. Esc goes back to building.')
+          : t('This is what gravity does to your robot. The one you built stays as it was. Drag to look around, scroll to zoom. Esc goes back to building.'),
     )
+    if (mode === 'gravity') view.show(fall?.parts() ?? wholeRobot(), new Set(), null)
     return
   }
 
@@ -231,6 +237,7 @@ async function restore() {
   try {
     const project = parseProject(text)
     await loadShapes(shapesIn(project))
+    if (mode === 'gravity') setMode('build')
     history = { past: [], present: project, future: [] }
     lastSaved = project
     saveState = 'Saved in this browser'
@@ -256,6 +263,7 @@ async function openFile() {
   try {
     const project = parseProject(await chosen.text())
     await loadShapes(shapesIn(project))
+    if (mode === 'gravity') setMode('build')
     drop(false)
     change(project)
     say(() => t('Opened {0}. Undo brings back what you had.', chosen.name))
@@ -442,30 +450,57 @@ function travel(step: typeof undo) {
   setHistory(step(history))
 }
 
+async function letGo() {
+  const model = history.present
+  const giveUp = (error: unknown) => {
+    console.error(error)
+    if (mode !== 'gravity') return
+    setMode('build')
+    say(() => t('Gravity stopped working. Try it again.'))
+  }
+  try {
+    const next = await startFall(model, library, (parts) => view.show(parts, new Set(), null), giveUp)
+    // Gravity may have been turned off meanwhile, and even on again.
+    if (mode !== 'gravity' || fall || history.present !== model) next.stop()
+    else fall = next
+  } catch (error) {
+    giveUp(error)
+  }
+}
+
 function setMode(next: typeof mode) {
   if (next === mode) return
-  drop(false)
+  press = null // or a part being dragged would be picked up again
   selected = new Set()
+  drop(false)
   sayNothing()
   if (mode === 'build') buildView = view.getCamera()
   if (mode === 'steps') steps.close()
   if (mode === 'manual') manual.close()
+  fall?.stop()
+  fall = null
   mode = next
   for (const e of document.querySelectorAll<HTMLElement>('[data-mode]')) e.hidden = !e.dataset.mode!.split(' ').includes(mode)
-  for (const [id, own] of [['build', 'build'], ['plan', 'steps'], ['book', 'manual']]) button(id).setAttribute('aria-pressed', String(own === mode))
+  for (const [id, own] of [['build', 'build'], ['plan', 'steps'], ['book', 'manual'], ['gravity', 'gravity']]) button(id).setAttribute('aria-pressed', String(own === mode))
   button('fit').disabled = mode === 'manual'
-  view.showFloor(mode === 'build')
+  view.showFloor(mode === 'build' || mode === 'gravity')
   paintView()
   if (mode === 'steps') steps.open(history.present)
   if (mode === 'manual') manual.open(history.present)
-  if (mode === 'build') view.setCamera(buildView!)
+  if (mode === 'build' || mode === 'gravity') view.setCamera(buildView!)
+  if (mode === 'gravity') void letGo()
   render()
 }
 
-const showAll = () => {
+function wholeRobot() {
   const { parts, cables } = history.present
+  return [...parts, ...layCables(cables, parts, parts, library)]
+}
+
+const showAll = () => {
   if (mode === 'steps') steps.fit()
-  else view.fit([...parts, ...layCables(cables, parts, parts, library)])
+  else if (fall) view.fit(fall.parts())
+  else view.fit(wholeRobot())
 }
 
 // ---- Pointer
@@ -568,7 +603,7 @@ canvas.addEventListener('pointercancel', () => {
 
 // ---- Keys and buttons
 
-/** Keys for the steps and the manual, where parts can't be edited. */
+/** Keys for everything but building, where parts can't be edited. */
 function otherKey(e: KeyboardEvent) {
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
   const inSteps: Record<string, () => void> = {
@@ -583,7 +618,7 @@ function otherKey(e: KeyboardEvent) {
   const action =
     e.ctrlKey || e.metaKey
       ? key === 's' ? saveFile : isSteps && inStepsWithCtrl[key]
-      : key === 'Escape' ? () => setMode('build') : isSteps && inSteps[key]
+      : key === 'Escape' ? () => setMode('build') : isSteps ? inSteps[key] : mode === 'gravity' && key === 'f' && showAll
   if (!action) return
   e.preventDefault()
   action()
@@ -595,6 +630,10 @@ window.addEventListener('keydown', (e) => {
   // Sliders and pick lists use the arrow keys themselves.
   if (e.key.startsWith('Arrow') && (e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement && e.target.type === 'range'))) return
   if (e.key === 'Escape' && get('colors').matches(':popover-open')) return // the browser closes it
+  if (e.key.toLowerCase() === 'g' && !e.ctrlKey && !e.metaKey) {
+    if (!e.repeat) button('gravity').click()
+    return
+  }
   if (mode !== 'build') return otherKey(e)
   const { right, forward } = view.screenAxes()
   const up: Vec3 = [0, 1, 0]
@@ -669,6 +708,7 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
   build: () => setMode('build'),
   plan: () => setMode('steps'),
   book: () => setMode('manual'),
+  gravity: () => setMode(mode === 'gravity' ? 'build' : 'gravity'),
   print: () => window.print(),
   dark: () => {
     const isDark = button('dark').getAttribute('aria-pressed') !== 'true'

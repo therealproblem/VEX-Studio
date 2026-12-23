@@ -156,6 +156,9 @@ button:disabled {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+#parts-panel[hidden] ~ #steps-panel[hidden] ~ canvas {
+  grid-column: 1 / -1;
+}
 canvas:focus-visible {
   outline-offset: -2px;
 }
