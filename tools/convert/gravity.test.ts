@@ -5,7 +5,7 @@ import { startGravity } from '../../src/core/gravity.ts'
 import type { Part } from '../../src/core/part.ts'
 import { parseProject, type PlacedPart } from '../../src/core/project.ts'
 import { inWorld, join } from '../../src/core/snap.ts'
-import { distance, NO_TURN, turn, type Quat, type Vec3 } from '../../src/core/vec.ts'
+import { add, compose, cross, distance, dot, NO_TURN, rotate, turn, type Quat, type Vec3 } from '../../src/core/vec.ts'
 import { bigRobot } from '../big-robot.ts'
 
 // The VEX files stay off git, so these checks only run where the parts have been converted.
@@ -22,7 +22,7 @@ async function letFall(parts: PlacedPart[], limit = 8) {
   let isStill = false
   for (let frame = 0; frame < limit * 60 && !isStill; frame++) isStill = !gravity.advance(1 / 60)
   const byId = new Map(gravity.parts().map((p) => [p.id, p]))
-  return { at: (id: number) => byId.get(id)!.position, areOne: gravity.areOne, isStill }
+  return { at: (id: number) => byId.get(id)!.position, turned: (id: number) => byId.get(id)!.rotation, areOne: gravity.areOne, isStill }
 }
 
 describe.skipIf(!existsSync(folder))('gravity', () => {
@@ -144,6 +144,38 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     const shifted = (by: number) => drive.map((p): PlacedPart => (p.position[0] > 70 ? { ...p, position: [p.position[0] + by, p.position[1], p.position[2]] } : p))
     const links = (by: number) => findBodies(shifted(by), shapesOf(drive)).loops.size
     expect([links(-3), links(0), links(3)]).toEqual([64, 64, 0])
+  })
+
+  const [LINK, TREAD, UP] = ['228-2500-230', '228-2500-231', 6.35]
+  // Plain chain, tread, and a mix. Backwards is towards the pads, which face out. The limit is for the first kind of link, whose pad is over the hinge.
+  test.each([
+    [[LINK], 96],
+    [[TREAD], 1],
+    [[TREAD, LINK], 27],
+  ])('a loop of %j that falls over a shaft neither passes through itself nor bends too far', async (row, backwards) => {
+    const chain: Omit<PlacedPart, 'id'>[] = []
+    let end: Vec3 = [-31.75, 27.6, 57.15]
+    for (const [side, count] of [13, 5, 13, 5].entries())
+      for (let i = 0; i < count; i++) {
+        const way = turn([1, 0, 0], (-side * Math.PI) / 2)
+        end = add(end, rotate(way, [0, 0, UP]))
+        chain.push({ part: row[chain.length % row.length], position: end, rotation: compose(way, turn([0, 0, 1], Math.PI)) })
+      }
+    // A plate on the floor holds the shaft, and a sprocket on its other side keeps it from falling over.
+    const stand = ['228-2500-235', '228-2500-2236', '228-2500-043'].map((part, i) => ({ part, position: (i < 2 ? [-57.15, 44.3, 76.2] : [-50.8, 25.25, 120.65]) as Vec3, rotation: turn([0, 1, 0], -Math.PI / 2) }))
+    const { at, turned, isStill } = await letFall([...chain, ...stand].map((p, i) => ({ ...p, id: i + 1 })))
+    expect(isStill).toBe(true)
+
+    const links = chain.map((_, i) => ({ to: at(i + 1), way: rotate(turned(i + 1), [0, 0, UP]), out: rotate(turned(i + 1), [0, 1, 0]) }))
+    const next = (i: number) => links[(i + 1) % links.length]
+    const bends = links.map(({ way, out }, i) => (Math.atan2(dot(next(i).way, out), dot(next(i).way, way) / UP) * 180) / Math.PI)
+    expect(Math.max(...bends.map(Math.abs))).toBeLessThan(96 + 2)
+    expect(Math.max(...bends.filter((_, i) => i % row.length === 0))).toBeLessThan(backwards + 2)
+    /** Which side of a link a point is on, seen along the shaft. */
+    const sideOf = ({ to, way }: (typeof links)[0], p: Vec3) => Math.sign(cross(way, add(p, to, -1))[0])
+    const isSplit = (one: (typeof links)[0], two: (typeof links)[0]) => sideOf(one, two.to) !== sideOf(one, add(two.to, two.way, -1))
+    const crossed = links.flatMap((one, i) => links.slice(i + 2).filter((two) => next(links.indexOf(two)) !== one && isSplit(one, two) && isSplit(two, one)))
+    expect(crossed).toEqual([])
   })
 
   test('gears that mesh do not push each other away', async () => {

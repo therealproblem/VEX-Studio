@@ -7,6 +7,10 @@ import { add, cross, distance, dot, flatten, inverse, length, rotate, times, typ
 
 /** Turns the shaft in its socket. Every other socket turns with its shaft. */
 const MOTOR = '228-2560'
+/** The chain link with a pad over its bar, on its +y side. */
+const TREAD = '228-2500-231'
+/** How many degrees a link bends on the next until they meet, measured in the CAD: their plates, a pad and the next link, or both their pads. */
+const BEND = { plates: 96, pad: 27, pads: 1 }
 /** The two halves of a turntable, which have no connectors for each other. Each lies flat across the axis it turns on. */
 const TURNTABLES: Record<string, Vec3> = {
   '228-2500-191': [0, 1, 0], '228-2500-193': [0, 1, 0], // small
@@ -23,6 +27,8 @@ export interface Hinge {
   axis: Vec3
   /** What turns in what. A pin grips its hole and a motor holds its shaft back. */
   kind: 'pin' | 'motor' | 'shaft' | 'link'
+  /** How far the second body can turn back and on from where it is, in radians around `axis`. Only chain links stop each other. */
+  stops: [number, number] | null
 }
 
 // Lengths are millimetres and masses grams, so a torque of 1e9 is a newton metre.
@@ -181,11 +187,25 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>): Bod
     if (hinges.length >= ids.length && ids.some((id) => onSprocket.has(id))) for (const id of ids) loops.add(bodyOf(id))
   }
 
+  const wayOf = (id: number) => {
+    const [eye, bar] = (['tire', 'rim'] as const).map((kind) => connectorsOf(id).find((c) => c.kind === kind && c.lean === 0)!.at)
+    return rotate(byId.get(id)!.rotation, add(bar, eye, -1))
+  }
+  function stopsOf({ a, b, axis }: Turning): [number, number] {
+    const bend = Math.atan2(dot(cross(wayOf(a), wayOf(b)), axis), dot(wayOf(a), wayOf(b)))
+    const [back, on] = [-1, 1].map((to) => {
+      const hasPad = (id: number) => byId.get(id)!.part === TREAD && dot(cross(axis, wayOf(id)), rotate(byId.get(id)!.rotation, [0, 1, 0])) * to > 0
+      const most = !hasPad(a) ? BEND.plates : hasPad(b) ? BEND.pads : BEND.pad
+      return Math.max((most * Math.PI) / 180, bend * to) // links built past it stay as they are
+    })
+    return [Math.max(-Math.PI, -back - bend), Math.min(Math.PI, on - bend)]
+  }
+
   return {
     bodies: [...members.values()],
     hinges: [...between.values()].map((shared) => {
       const [{ a, b, at, axis, kind }] = shared
-      return { between: [bodyOf(a), bodyOf(b)], at, axis, kind: shared.some((h) => h.kind === 'motor') ? 'motor' : kind }
+      return { between: [bodyOf(a), bodyOf(b)], at, axis, kind: shared.some((h) => h.kind === 'motor') ? 'motor' : kind, stops: kind === 'link' ? stopsOf(shared[0]) : null }
     }),
     loops,
   }

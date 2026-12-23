@@ -12,6 +12,8 @@ const STEP = 1 / 120
 const TOUCHING = 0.3
 /** A chain link's bar, measured in the CAD. */
 const BAR = { radius: 1.6, half: 3.25 }
+/** Falling chain moves further in a step than it is thick, and would pass through itself. Its links look this far ahead for what they are about to hit. */
+const AHEAD = 10
 /**
  * The solver leaves chain a little stretchy, and even a hundredth of a millimetre a link makes it hang visibly. So links
  * of a closed chain are a hair short and nearly weightless: chain that fits stays taut, and chain that is too long sags.
@@ -159,7 +161,10 @@ export async function startGravity(model: PlacedPart[], library: Map<string, Par
     const hasLink = members.some((p) => isLink(library.get(p.part)!))
     const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(...origin).setGravityScale(loops.has(i) ? TAUT.weight : 1))
     body.setAngularDamping(2) // or wheels rock, and tilted robots sway, for far too long
-    if (hasLink) body.setLinearDamping(0.25) // chain is so light that it would never stop swinging
+    if (hasLink) {
+      body.setLinearDamping(0.25) // chain is so light that it would never stop swinging
+      body.setSoftCcdPrediction(AHEAD)
+    }
     // One shape for each kind of part is far faster than one for each part, and still puts the weight where it is.
     for (const [id, same] of Map.groupBy(members, (p) => p.part)) {
       const pieces = same.flatMap((p) =>
@@ -176,12 +181,13 @@ export async function startGravity(model: PlacedPart[], library: Map<string, Par
     return body
   })
 
-  for (const { between, at, axis, kind } of hinges) {
+  for (const { between, at, axis, kind, stops } of hinges) {
     const [a, b] = between.map((i) => held[i])
     const [onA, onB] = between.map((i, end) => add(at[end], bodies[i][0].position, -1))
     const spot = kind === 'link' && loops.has(between[1]) ? add(onB, unit(onB), -TAUT.shorter) : onB
     const joint = world.createImpulseJoint(RAPIER.JointData.revolute(vector(onA), vector(spot), vector(axis)), a, b, true) as RevoluteImpulseJoint
     joint.setContactsEnabled(false)
+    if (stops) joint.setLimits(...stops)
     if (!GRIP[kind]) continue
     joint.configureMotorModel(RAPIER.MotorModel.ForceBased)
     joint.configureMotorVelocity(0, 1e9)
