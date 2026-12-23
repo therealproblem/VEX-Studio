@@ -39,6 +39,13 @@ test.skipIf(!existsSync(folder))('parts the finder cannot read get their snap po
   expect(canJoin(hub, tire)).toBe(true)
 })
 
+test.skipIf(!existsSync(folder))('pneumatic parts join the rest of the kit', () => {
+  expect(at(load('228-7723-000'), 'hole', 2)).toEqual([0, 0, 50.8, 50.8]) // cylinder: two layers at each end, four pitches apart
+  expect(at(load('228-7724-000'), 'hole', 2)).toEqual([0, 0, 76.2, 76.2])
+  expect(at(load('228-7721-000'), 'pin', 2)).toEqual([-12.7, 12.7]) // air tank: two pins, two pitches apart
+  for (const id of ['228-7726-001', '228-7726-002']) expect(at(load(id), 'pin', 1)).toEqual([-6.3]) // fittings: one pin below
+})
+
 test.skipIf(!existsSync(folder))('chain and tread links hinged together are one piece', () => {
   const [chain, tread] = ['228-2500-230', '228-2500-231']
   const library = new Map([chain, tread].map((id) => [id, load(id)]))

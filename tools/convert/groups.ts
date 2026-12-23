@@ -8,6 +8,7 @@ const GROUPS: [string, RegExp][] = [
   ['Shafts, collars and spacers', /Shaft|Collar|Spacer|Washer/],
   ['Wheels and tires', /Wheel|Tire|Hub/],
   ['Motors, sensors and brain', /Smart|Sensor|Switch|Touch LED|Radio|Controller|Robot (Brain|Battery)/],
+  ['Pneumatics', /Pneumatic|Air Tank/],
   ['Gears and motion', /Gear(?! Panel)|Ratchet|Pawl|Cam\b|Linear|Turntable/],
   ['Chain, pulleys and belts', /Sprocket|Chain|Tread|Traction|Track|Pulley|Belt|Rope|Rubber Band|Spool|Cable/],
   ['Panels and body', /Panel|Sheet|Shuttle|Vehicle|Wind|Half Tube|Shell/],

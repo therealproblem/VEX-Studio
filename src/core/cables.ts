@@ -21,7 +21,7 @@ export interface Port {
 }
 
 const port = (at: Vec3, out: Vec3, up: Vec3): Port => ({ at, out, up })
-const [LEFT, UP, DOWN, FRONT, BACK]: Vec3[] = [[-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+const [LEFT, RIGHT, UP, DOWN, FRONT, BACK]: Vec3[] = [[-1, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
 
 /** Measured in the CAD. Saved cables count on the order, so new ports go last. */
 const PORTS: Record<string, Port[]> = {
@@ -32,6 +32,7 @@ const PORTS: Record<string, Port[]> = {
   '228-3012': [port([0, 3.2, -6.3], FRONT, UP)], // Color Sensor
   '228-3014': [port([-12.55, -7.55, 12.8], FRONT, DOWN)], // Gyro Sensor
   '228-2677': [port([0, 3.58, -0.35], BACK, UP)], // Bumper Switch
+  '228-7722-000': [port([13.1, 13.35, -17.05], RIGHT, FRONT)], // Pneumatic Control Unit
 }
 export const portsOf = (part: string): Port[] => PORTS[part] ?? []
 

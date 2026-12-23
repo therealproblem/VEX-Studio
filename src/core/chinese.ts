@@ -69,6 +69,7 @@ export const CHINESE = {
   'Shafts, collars and spacers': '轴、轴环和垫片',
   'Wheels and tires': '车轮和轮胎',
   'Motors, sensors and brain': '电机、传感器和主控器',
+  Pneumatics: '气动件',
   'Gears and motion': '齿轮和运动件',
   'Chain, pulleys and belts': '链条、滑轮和皮带',
   'Panels and body': '面板和外壳',

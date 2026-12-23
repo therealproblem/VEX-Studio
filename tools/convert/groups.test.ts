@@ -9,6 +9,7 @@ test.each([
   ['2x Wide, 2x2 Corner Connector', 'Corner connectors'],
   ['4x Pitch Motor Shaft', 'Shafts, collars and spacers'],
   ['Smart Motor', 'Motors, sensors and brain'],
+  ['2x Pitch Pneumatic Cylinder', 'Pneumatics'],
   ['36 Tooth Gear', 'Gears and motion'],
   ['Scarab Leg', 'Everything else'],
 ])('%s is listed under %s', (name, group) => expect(groupOf(name)).toBe(group))

@@ -24,5 +24,7 @@ test.each([
   ['36 Tooth Gear', '#0077c8'],
   ['16 Tooth Sprocket', '#ff671f'],
   ['Rubber Band Anchor', '#0077c8'],
+  ['Air Tank', '#898d8d'],
+  ['Pneumatic Pump', '#54585a'],
   ['Scarab Leg', undefined],
 ])('%s is %s', (name, color) => expect(kitColor(name)).toBe(color))

@@ -44,6 +44,8 @@ const KIT: [RegExp, string][] = [
   [/Rubber Band Anchor|Spool/, BLUE],
   [/Rubber Band/, ORANGE],
   [/Rope|Chain Link|Traction Link|Cable Anchor|Intake Flap/, BLACK],
+  [/^Air Tank/, DARK_GREY],
+  [/Pneumatic/, CHARCOAL],
 ]
 
 export const kitColor = (name: string) => KIT.find(([words]) => words.test(name))?.[1]
