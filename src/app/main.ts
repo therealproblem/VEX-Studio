@@ -123,7 +123,7 @@ function render() {
         : t('Click to place one, or drag to lay a row. Right-drag to look around. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
       : t('Click to place. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
     : !nothing
-      ? t('Drag to move, Shift-drag to pull apart. Arrow keys nudge, E and Q raise and lower, R rotate, T tip over, Y roll sideways.')
+      ? t('Drag to move, Shift-drag to pull apart, double-click to select all joined parts. Arrow keys nudge, E and Q raise and lower, R rotate, T tip over, Y roll sideways.')
       : selected.size
         ? cableHint
         : t('Pick a part on the left. Drag empty space to look around, scroll to zoom.')
@@ -476,6 +476,9 @@ type Hit = ReturnType<typeof view.pick>
  */
 let press: { x: number; y: number; hit: Hit; part: Hit; row: Pose | null; around: boolean; moved: boolean } | null = null
 
+/** What the last press selected. Nothing if it was a drag or placed something, which browsers also count towards a double click. */
+let clicked: number | undefined
+
 /** What comes along when a part is Shift-dragged from where it was pressed to where the pointer is now. */
 function pulledParts(id: number, from: { x: number; y: number }) {
   const [x, y] = [pointer.x - from.x, pointer.y - from.y]
@@ -496,6 +499,7 @@ canvas.addEventListener(
   'pointerdown',
   (e) => {
     track(e)
+    clicked = undefined
     if (e.button !== 0) return
     const hit = carry || wiring || mode !== 'build' ? null : view.pick(pointer.x, pointer.y)
     const isCable = history.present.cables?.some((c) => c.id === hit?.id)
@@ -540,9 +544,17 @@ canvas.addEventListener('pointerup', (e) => {
     aim()
     return drop(true)
   }
-  const id = done.hit?.id
+  const id = (clicked = done.hit?.id)
   if (!e.shiftKey) selected = new Set(id === undefined ? [] : [id])
   else if (id !== undefined && !selected.delete(id)) selected.add(id)
+  render()
+})
+
+/** A double click takes everything joined to the part. With Shift, that is added to what was selected. */
+canvas.addEventListener('dblclick', (e) => {
+  if (clicked === undefined) return
+  const piece = joinedTo([clicked], findJoints(history.present.parts, library))
+  selected = new Set([...(e.shiftKey ? selected : []), ...piece])
   render()
 })
 
