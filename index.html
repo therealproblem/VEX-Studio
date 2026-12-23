@@ -27,9 +27,15 @@
       </div>
       <div role="toolbar" aria-label="Project" data-mode="build">
         <button id="new" aria-label="New" data-tip="New"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6v18h12V7zM14 3v4h4M12 11v6M9 14h6"/></svg></button>
-        <button id="open" aria-label="Open file" data-tip="Open file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5h6l2 3h8v3M3 19l3-8h16l-3 8z"/></svg></button>
+        <button id="open" popovertarget="files" disabled aria-label="Open file" data-tip="Open file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5h6l2 3h8v3M3 19l3-8h16l-3 8z"/></svg></button>
         <button id="save" aria-label="Save file" data-tip="Save file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M4 17v3h16v-3"/></svg></button>
         <input type="file" id="file" accept=".json,application/json" hidden />
+      </div>
+      <div role="group" aria-label="Open file" id="files" popover>
+        <button id="choose" popovertarget="files" popovertargetaction="hide">Choose a file</button>
+        <strong>Demos</strong>
+        <button id="drivetrain" popovertarget="files" popovertargetaction="hide">Drivetrain</button>
+        <button id="chain-drive" popovertarget="files" popovertargetaction="hide">Chain drive</button>
       </div>
       <div role="toolbar" aria-label="History" data-mode="build steps">
         <button id="undo" aria-label="Undo" data-tip="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10H8"/></svg></button>

@@ -10,8 +10,11 @@ export interface PartEntry {
   id: string
   name: string
   file: string
-  /** For wheels: what this part joins, the shared diameter, and where, if that isn't the part's centre. */
-  wheel?: { kind: 'rim' | 'tire'; size: number; at?: Vec3[] }
+  /**
+   * For wheels, balls and twist lock collars: what this part joins, the shared diameter, and where, if that isn't the
+   * part's centre. With `dir` it only goes on one way: out of the end of the rim, or out of the opening of the tire.
+   */
+  wheel?: { kind: 'rim' | 'tire'; size: number; at?: Vec3[]; dir?: Vec3 }
   /** Sprockets: how many. A chain link fits in each gap between two teeth. */
   teeth?: number
   /** Snap points for shapes the finder can't read. */
@@ -95,9 +98,9 @@ export function convertStep({ id, name, wheel, connectors: known, recolor, paint
   const connectors = known ? [...known] : alignSockets(bodies.flatMap((body) => findConnectors(body, whole)))
   if (wheel) {
     const size = add(high, low, -1)
-    const dir = size.map((v) => (v === Math.min(...size) ? 1 : 0)) as Vec3
+    const dir = wheel.dir ?? (size.map((v) => (v === Math.min(...size) ? 1 : 0)) as Vec3)
     for (const at of wheel.at ?? [mean([low, high])])
-      connectors.push({ kind: wheel.kind, size: wheel.size, at, dir, side: anySide(dir), through: true })
+      connectors.push({ kind: wheel.kind, size: wheel.size, at, dir, side: anySide(dir), through: !wheel.dir, ...(wheel.dir && { tip: true }) })
   }
 
   const gaps = Array.from({ length: teeth }, (_, i): Connector[] => {

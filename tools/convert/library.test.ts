@@ -3,8 +3,8 @@ import { Color } from 'three'
 import { expect, test } from 'vitest'
 import type { Connector } from '../../src/core/connectors.ts'
 import type { Part, PartListing } from '../../src/core/part.ts'
-import { canJoin, findJoints, joinedTo } from '../../src/core/snap.ts'
-import { turn, type Vec3 } from '../../src/core/vec.ts'
+import { canJoin, findJoints, join, joinedTo } from '../../src/core/snap.ts'
+import { add, distance, rotate, turn, type Vec3 } from '../../src/core/vec.ts'
 
 // The VEX files stay off git, so these checks only run where the parts have been converted.
 const folder = 'vex-cad/parts'
@@ -46,6 +46,40 @@ test.skipIf(!existsSync(folder))('pneumatic parts join the rest of the kit', () 
   for (const id of ['228-7726-001', '228-7726-002']) expect(at(load(id), 'pin', 1)).toEqual([-6.3]) // fittings: one pin below
 })
 
+test.skipIf(!existsSync(folder))('sheets, balls, twist locks and other odd parts go where they do in real life', () => {
+  const ids = { pin: '060', beam: '003', sheet: '2711', gear: '215', washer: '243', inner: '225', outer: '226', ball: '1660', link: '1664', shaft: '2234', collar: '168', rack: '1473', antenna: '320' }
+  const library = new Map(Object.values(ids).map((id) => [`228-2500-${id}`, load(`228-2500-${id}`)]))
+  /** Joins snap point `own` of one part to `target` of another at the origin. Returns both and how many joints that makes. */
+  const attach = (part: keyof typeof ids, own: (c: Connector) => boolean, to: keyof typeof ids, target: (c: Connector) => boolean, spin = 0) => {
+    const [a, b] = [part, to].map((name) => `228-2500-${ids[name]}`)
+    const still = { position: [0, 0, 0] as Vec3, rotation: turn([0, 0, 1], 0) }
+    const pose = join(library.get(a)!.connectors.find(own)!, still, library.get(b)!.connectors.find(target)!, { view: [0, -1, 0], flip: false, spin })
+    const parts = [{ id: 1, part: b, ...still }, { id: 2, part: a, ...pose }]
+    return { pose, joints: findJoints(parts, library).length }
+  }
+  const near = (at: Vec3) => (c: Connector) => distance(c.at, at) < 0.2
+
+  // A sheet lies against the flange of the pin, on either side of it.
+  const [above, below] = [3.175, -3.175].map((z) => attach('sheet', (c) => c.kind === 'hole', 'pin', near([0, 0, z])))
+  for (const { pose, joints } of [above, below]) {
+    const [low, high] = [0, 0.254].map((y) => add(pose.position, rotate(pose.rotation, [0, y, 0]))[2]).sort((a, b) => a - b)
+    expect([low, high].map((z) => Math.abs(z) < 0.26)).toEqual([true, true])
+    expect(joints).toBe(2) // the pin holds it with both ends
+  }
+  // All three pegs of the washer sit in the gear.
+  expect(attach('washer', near([0, 0, 2.32]), 'gear', near([0, 25.4, 0]), Math.PI / 2).joints).toBe(3)
+  // The outer collar goes over the free end of the inner one, clear of its plate.
+  const twist = attach('outer', (c) => c.kind === 'tire', 'inner', (c) => c.kind === 'rim')
+  expect(twist.joints).toBe(1)
+  const top = Math.max(...[-4.375, 4.375].map((z) => add(twist.pose.position, rotate(twist.pose.rotation, [0, 0, z]))[1]))
+  expect(top).toBeCloseTo(6.925)
+  expect(rotate(twist.pose.rotation, [0, 0, 1])[1]).toBeCloseTo(1)
+  expect(attach('link', (c) => c.kind === 'tire', 'ball', (c) => c.kind === 'rim').joints).toBe(1)
+  expect(attach('collar', (c) => c.kind === 'socket', 'shaft', (c) => c.kind === 'shaft').joints).toBe(1)
+  expect(attach('rack', (c) => c.kind === 'pin', 'beam', (c) => c.kind === 'hole').joints).toBeGreaterThan(0)
+  expect(attach('antenna', (c) => c.kind === 'pin', 'beam', (c) => c.kind === 'hole').joints).toBeGreaterThan(0)
+})
+
 test.skipIf(!existsSync(folder))('chain and tread links hinged together are one piece', () => {
   const [chain, tread] = ['228-2500-230', '228-2500-231']
   const library = new Map([chain, tread].map((id) => [id, load(id)]))
@@ -68,14 +102,10 @@ test.skipIf(!existsSync(folder))('every converted part has usable snap points or
   const listing: PartListing[] = JSON.parse(readFileSync(`${folder}/index.json`, 'utf8'))
   const without = listing.filter(({ id }) => !load(id).connectors.length).map((p) => p.name)
   expect(without).toEqual([
-    'Outer Twist Lock Collar',
-    'Rubber Shaft Collar v1',
-    'Scarab Thrust Washer for 60 Tooth Gear',
     '900 MHz Radio',
     'Controller',
     'Robot Battery',
     'Smart Cable',
-    '1x6 Continuous Linear Motion Rack Gear',
     '2x30 mm Square Silicone Belt',
     '2x30mm Rubber Belt',
     '2x40mm Rubber Belt',
@@ -85,13 +115,6 @@ test.skipIf(!existsSync(folder))('every converted part has usable snap points or
     'Silicone Rubber Band #64',
     'Silicone Rubber Band #117B',
     'Silicone Rubber Band Thin #64 (Use 468)',
-    '2x12 Plastic Sheet',
-    '6x6 Plastic Sheet',
-    '6x12 Plastic Sheet',
-    '1x3 Ball Socket Linkage',
-    '1x4 Ball Socket Linkage',
-    'Ant Front Antenna',
-    'Ant Rear Antenna',
     'Large Spring Dart',
   ])
 }, 30_000)

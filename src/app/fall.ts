@@ -13,6 +13,7 @@ export async function startFall({ parts: all, cables = [] }: Project, library: M
   const plugged = cables.filter((c) => ways.has(c.id))
   const gravity = await startGravity(parts, library, plugged.map((c) => ({ ends: [c.ends[0].part, c.ends[1].part], path: ways.get(c.id)! })))
   const drawn = new Map(layCables(cables, all, all, library).map((c) => [c.id, c]))
+  const loops = cables.filter((c) => !ways.has(c.id)) // belts and bands stretch along with what they are on
   const indexOf = new Map(parts.map((p, i) => [p.id, i]))
 
   function partsNow(): PlacedPart[] {
@@ -22,7 +23,7 @@ export async function startFall({ parts: all, cables = [] }: Project, library: M
       const [path, i] = [paths[k], indexOf.get(c.ends[0].part)!]
       return path ? layAlong(c, path, now, library) : follow(drawn.get(c.id)!, parts[i], now[i])
     })
-    return [...now, ...cords]
+    return [...now, ...cords, ...layCables(loops, now, all, library)]
   }
 
   let frame = 0

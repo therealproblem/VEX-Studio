@@ -1,7 +1,11 @@
+// The demos are also what the browser tests build on.
+import chainDrive from '../../e2e/chain-drive.json?raw'
+import drivetrain from '../../e2e/drivetrain.json?raw'
+import { openAnchors, tieOf } from '../core/anchors.ts'
 import { addLengths, CABLE, fitCables, layCables, LENGTHS, openPorts, samePort } from '../core/cables.ts'
 import { isWords, language, partName, searchWords, setLanguage, t, type Language } from '../core/language.ts'
 import type { Part, PartListing } from '../core/part.ts'
-import { commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo, type Camera, type History, type PlacedPart, type PortRef, type Pose, type Project } from '../core/project.ts'
+import { commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo, type Cable, type Camera, type History, type PlacedPart, type PortRef, type Pose, type Project } from '../core/project.ts'
 import { HALF_PITCH } from '../core/shape.ts'
 import { findJoints, follow, inWorld, joinedTo, pullOff, rowEnds } from '../core/snap.ts'
 import { add, compose, NO_TURN, times, turn, type Vec3 } from '../core/vec.ts'
@@ -48,8 +52,8 @@ let selected = new Set<number>()
 let carry: Carry | null = null
 /** The part picked in the palette, while its shape loads. */
 let wanted: string | null = null
-/** While cables are being plugged in: the port the next one starts from, and the one being pointed at. */
-let wiring: { from: PortRef | null; over: PortRef | null } | null = null
+/** While cables are being plugged in or ropes tied: which, the port the next one starts from, and the one being pointed at. */
+let wiring: { part: string; from: PortRef | null; over: PortRef | null } | null = null
 let copied: PlacedPart[] = []
 /** The robot as it falls, once gravity has started. */
 let fall: Fall | null = null
@@ -93,14 +97,14 @@ function render() {
   const parts = putParts(history.present, [...held, ...turned]).parts
   const cables = [...(history.present.cables ?? [])]
   const outlined = new Set(carry ? held.map((p) => p.id) : selected)
-  const spots = wiring ? openPorts(parts, cables, wiring.from) : []
+  const spots = wiring ? freePorts() : []
   const over = spots.find((s) => wiring?.over && samePort(s, wiring.over))
   if (wiring?.from && over) {
     const id = nextId(history.present)
-    cables.push({ id, ends: [wiring.from, over] }) // how it would look
+    cables.push(cableTo(id, over)) // how it would look
     outlined.add(id)
   }
-  const start = wiring?.from && openPorts(parts, [], null).find((s) => samePort(s, wiring!.from!))
+  const start = wiring?.from && freePorts([], null).find((s) => samePort(s, wiring!.from!))
   view.showPorts(spots.map((s) => s.at))
   view.show([...parts, ...layCables(cables, parts, history.present.parts, library)], outlined, carry?.snappedAt ?? over?.at ?? start?.at ?? null, [], new Set(turned.map((p) => p.id)))
 
@@ -110,11 +114,14 @@ function render() {
   for (const id of ['rotate', 'tip', 'roll', 'color']) button(id).disabled = nothing
   if (nothing) get('colors').hidePopover()
   const cableHint = showLength()
-  const taken = wanted ?? (wiring ? CABLE : carry?.kind === 'new' ? carry.lead.part : null)
+  const taken = wanted ?? (wiring ? wiring.part : carry?.kind === 'new' ? carry.lead.part : null)
   palette.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false')
   if (taken) palette.querySelector(`[data-part="${taken}"]`)!.setAttribute('aria-pressed', 'true')
 
-  const hint = wiring
+  const tie = wiring && tieOf(wiring.part)
+  const hint = tie
+    ? tieHint(tie, !!wiring!.from, spots.length > 0)
+    : wiring
     ? !spots.length
       ? wiring.from
         ? t('Nothing to connect it to. A cable goes between the Robot Brain and a motor or sensor. Esc stop.')
@@ -143,15 +150,34 @@ function render() {
   get('hint').prepend(t('Selected:'), ' ', name, ' ')
 }
 
+/** What to do next with a rope, belt or band. */
+function tieHint(tie: NonNullable<ReturnType<typeof tieOf>>, hasStart: boolean, hasSpots: boolean): string {
+  if (tie === 'rope') {
+    if (hasStart) return hasSpots ? t('Now click a pin or spool for the other end. Drag to look around, Tab next one, Esc stop.') : t('This rope reaches no other free pin or spool. Move one closer or take a longer rope. Esc stop.')
+    return hasSpots ? t('Click a free pin or a spool for one end of the rope. Drag to look around, Tab next one, Esc stop.') : t('Nothing to tie it to. A rope goes on the free end of a pin or in a spool. Add one first. Esc stop.')
+  }
+  if (tie === 'belt') {
+    if (hasStart) return hasSpots ? t('Now click the other pulley. Drag to look around, Tab next one, Esc stop.') : t('This belt fits around no other pulley in line with that one. Move one or take another size. Esc stop.')
+    return hasSpots ? t('Click the first pulley. Drag to look around, Tab next one, Esc stop.') : t('No free pulleys. A belt goes around two pulleys. Add them first. Esc stop.')
+  }
+  if (hasStart) return hasSpots ? t('Now click a pin or standoff for the other end. Drag to look around, Tab next one, Esc stop.') : t('This band reaches nothing else it can go around. Move something closer or take a larger band. Esc stop.')
+  return hasSpots ? t('Click a free pin or a standoff for one end of the band. Drag to look around, Tab next one, Esc stop.') : t('Nothing to put it on. A rubber band goes on the free end of a pin, a standoff or a Rubber Band Anchor. Add one first. Esc stop.')
+}
+
 /** Offers the lengths for the picked cable. Returns what there is to say about it. */
 function showLength(): string {
   const cable = pickedCable()
-  lengthPicker.hidden = !cable
+  lengthPicker.hidden = !cable || !!cable.rope
   const unplug = t('Press Delete to unplug this cable.')
   if (!cable) return unplug
   const { parts } = history.present
   const cables = history.present.cables!
   const fits = fitCables(cables, parts, library)
+  const tie = cable.rope && tieOf(cable.rope)
+  if (tie) {
+    const remove = { rope: t('Press Delete to remove this rope.'), belt: t('Press Delete to remove this belt.'), band: t('Press Delete to remove this rubber band.') }[tie]
+    return `${cableTrouble(cable, history.present, fits, library)} ${remove}`.trim()
+  }
   const best = fitCables(cables.map(({ size: _, ...c }) => c), parts, library).get(cable.id)?.size
   lengthPicker.replaceChildren(
     new Option(best ? t('Automatic: {0} mm', best) : t('Automatic length'), ''),
@@ -218,7 +244,7 @@ async function loadShapes(parts: string[]) {
 }
 
 /** The kinds of parts a project needs the shapes of. */
-const shapesIn = ({ parts, cables }: Project) => [...parts.map((p) => p.part), ...(cables?.length ? [CABLE] : [])]
+const shapesIn = ({ parts, cables }: Project) => [...parts.map((p) => p.part), ...(cables ?? []).map((c) => c.rope ?? CABLE)]
 
 function mentionMissing(project: Project) {
   const missing = project.parts.filter((p) => !library.has(p.part))
@@ -256,17 +282,20 @@ function saveFile() {
   URL.revokeObjectURL(link.href)
 }
 
-async function openFile() {
+function openFile() {
   const chosen = file.files?.[0]
   file.value = '' // so the same file can be chosen again
-  if (!chosen) return
+  if (chosen) void openProject(chosen.text(), () => chosen.name)
+}
+
+async function openProject(text: string | Promise<string>, name: () => string) {
   try {
-    const project = parseProject(await chosen.text())
+    const project = parseProject(await text)
     await loadShapes(shapesIn(project))
     if (mode === 'gravity') setMode('build')
     drop(false)
     change(project)
-    say(() => t('Opened {0}. Undo brings back what you had.', chosen.name))
+    say(() => t('Opened {0}. Undo brings back what you had.', name()))
     mentionMissing(project)
     view.fit(project.parts)
   } catch (error) {
@@ -324,7 +353,7 @@ function drop(keep: boolean) {
 }
 
 async function takeNew(part: string) {
-  const isSame = wanted === part || (wiring && part === CABLE) || (carry?.kind === 'new' && carry.lead.part === part)
+  const isSame = wanted === part || wiring?.part === part || (carry?.kind === 'new' && carry.lead.part === part)
   carry = null
   wiring = null
   wanted = isSame ? null : part
@@ -337,9 +366,9 @@ async function takeNew(part: string) {
     drop(false)
     return say(() => t("That part couldn't be loaded. Try it again."))
   }
-  if (part === CABLE) {
+  if (part === CABLE || tieOf(part)) {
     wanted = null
-    wiring = { from: null, over: null }
+    wiring = { part, from: null, over: null }
     canvas.focus()
     return render()
   }
@@ -352,18 +381,30 @@ async function takeNew(part: string) {
 
 // ---- Cables
 
-const freePorts = () => openPorts(history.present.parts, history.present.cables ?? [], wiring!.from)
+/** Where the held cable, rope, belt or band can go. */
+function freePorts(cables = history.present.cables ?? [], from = wiring!.from) {
+  const { parts } = history.present
+  return tieOf(wiring!.part) ? openAnchors(parts, cables, from, library.get(wiring!.part)!, library) : openPorts(parts, cables, from)
+}
+
+/** What is held, from where it starts to its other end. */
+const cableTo = (id: number, { part, port }: PortRef): Cable => ({ id, ends: [wiring!.from!, { part, port }], ...(tieOf(wiring!.part) && { rope: wiring!.part }) })
 
 /** Finds the port at the pointer: the nearest one on screen. One behind something has to be pointed at more exactly. */
 function aimCable() {
-  const near = freePorts()
+  const tie = tieOf(wiring!.part)
+  const ports = freePorts()
+  // Pointing anywhere at a pulley or pin will do.
+  const on = tie && view.pick(pointer.x, pointer.y)?.id
+  const pointed = ports.filter((p) => p.part === on)
+  const near = (pointed.length ? pointed : ports)
     .map((port) => {
       const { x, y, visible } = view.project(port.at)
       return { port, off: visible ? Math.hypot(x - pointer.x, y - pointer.y) : Infinity }
     })
-    .filter(({ off }) => off < SNAP_DISTANCE)
+    .filter(({ off }) => pointed.length || off < SNAP_DISTANCE)
     .sort((a, b) => a.off - b.off)
-  const found = near.find(({ port }) => view.canSee(port.at, 1, new Set())) ?? near.find(({ off }) => off < HIDDEN_SNAP_DISTANCE)
+  const found = pointed.length ? near[0] : near.find(({ port }) => view.canSee(port.at, 1, new Set(tie ? [port.part] : []))) ?? near.find(({ off }) => off < HIDDEN_SNAP_DISTANCE)
   wiring!.over = found?.port ?? null
   render()
 }
@@ -378,12 +419,12 @@ function nextPort(by: 1 | -1) {
 
 /** Plugs the cable in where it is aimed. After the second end, the next cable is ready to go. */
 function plugIn() {
-  const { from, over } = wiring!
+  const { part, from, over } = wiring!
   if (!over) return
-  const end = { part: over.part, port: over.port }
-  wiring = { from: from ? null : end, over: null }
-  if (!from) return render()
-  change({ ...history.present, cables: [...(history.present.cables ?? []), { id: nextId(history.present), ends: [from, end] }] })
+  const next = from && cableTo(nextId(history.present), over)
+  wiring = { part, from: from ? null : { part: over.part, port: over.port }, over: null }
+  if (!next) return render()
+  change({ ...history.present, cables: [...(history.present.cables ?? []), next] })
 }
 
 // ---- Copying, turning and removing
@@ -629,7 +670,7 @@ window.addEventListener('keydown', (e) => {
   if (typing && e.key !== 'Escape') return
   // Sliders and pick lists use the arrow keys themselves.
   if (e.key.startsWith('Arrow') && (e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement && e.target.type === 'range'))) return
-  if (e.key === 'Escape' && get('colors').matches(':popover-open')) return // the browser closes it
+  if (e.key === 'Escape' && document.querySelector(':popover-open')) return // the browser closes it
   if (e.key.toLowerCase() === 'g' && !e.ctrlKey && !e.metaKey) {
     if (!e.repeat) button('gravity').click()
     return
@@ -694,7 +735,9 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
     change(EMPTY)
     say(() => t('Started a new project. Undo brings back the old one.'))
   },
-  open: () => file.click(),
+  choose: () => file.click(),
+  drivetrain: () => void openProject(drivetrain, () => t('Drivetrain')),
+  'chain-drive': () => void openProject(chainDrive, () => t('Chain drive')),
   save: saveFile,
   undo: () => travel(undo),
   redo: () => travel(redo),
@@ -865,6 +908,7 @@ try {
   console.error(error)
   say(() => t('No parts to show. Run "npm run convert" first, then reload.'))
 }
+button('open').disabled = false // any sooner, and the parts of what is opened could not be shown
 
 // Lets the browser test find a snap point on screen.
 if (import.meta.env.DEV) {

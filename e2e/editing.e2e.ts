@@ -430,6 +430,30 @@ test('a saved file opens again, and a bad file changes nothing', async ({ page }
   expect(await studio.project()).toEqual(unknown) // kept, so saving again doesn't lose it
 })
 
+test('the demos open from the menu under Open file, each in one piece', async ({ page }) => {
+  await placeAt('1x4 Beam', 0.4, 0.5)
+  const before = await studio.project()
+  for (const [name, parts] of [['Drivetrain', 31], ['Chain drive', 70]] as const) {
+    await button('Open file').click()
+    await button(name).click()
+    await expect(message()).toHaveText(`Opened ${name}. Undo brings back what you had.`)
+    await expect(page.locator('#files')).toBeHidden()
+    expect((await studio.project()).parts).toHaveLength(parts)
+    expect(await studio.pieces()).toBe(1)
+  }
+  await studio.press('ControlOrMeta+z', 'ControlOrMeta+z')
+  expect(await studio.project()).toEqual(before)
+
+  // Esc only closes the menu, and a file of your own is still one click away.
+  await studio.press('ControlOrMeta+a')
+  await button('Open file').click()
+  await studio.press('Escape')
+  await expect(page.locator('#files')).toBeHidden()
+  await expect(page.locator('#hint')).toContainText('Selected:')
+  await button('Open file').click()
+  await Promise.all([page.waitForEvent('filechooser'), button('Choose a file').click()])
+})
+
 test('a damaged autosave is reported and kept', async ({ page }) => {
   await page.evaluate(() => localStorage.setItem('vex-studio.project', '{"broken'))
   await page.reload()

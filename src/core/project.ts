@@ -1,3 +1,4 @@
+import { tieOf } from './anchors.ts'
 import { LENGTHS, portsOf } from './cables.ts'
 import { areSound, dropFromSteps } from './edit-steps.ts'
 import { t } from './language.ts'
@@ -35,7 +36,7 @@ export interface Step {
   camera?: Camera
 }
 
-/** A port on a placed part: the part's id, and which of its ports. */
+/** A port on a placed part: the part's id, and which of its ports. For a rope, belt or band, see `anchorsOf`. */
 export interface PortRef {
   part: number
   port: number
@@ -47,6 +48,8 @@ export interface Cable {
   ends: [PortRef, PortRef]
   /** The length in millimetres. Left out while the app picks it. */
   size?: number
+  /** Which rope, belt or rubber band this is, such as 228-2500-430. Left out for a Smart Cable. */
+  rope?: string
 }
 
 export interface Project {
@@ -120,15 +123,16 @@ export function parseProject(text: string): Project {
     const taken = new Set<string>()
     const all = new Set(ids)
     project.cables = data.cables.map((c: any): Cable => {
-      if (!Number.isSafeInteger(c?.id) || c.id <= 0 || all.has(c.id) || !Array.isArray(c.ends) || c.ends.length !== 2 || (c.size !== undefined && !LENGTHS.includes(c.size))) throw broken
+      if (!Number.isSafeInteger(c?.id) || c.id <= 0 || all.has(c.id) || !Array.isArray(c.ends) || c.ends.length !== 2) throw broken
+      if (c.rope === undefined ? c.size !== undefined && !LENGTHS.includes(c.size) : !tieOf(c.rope) || c.size !== undefined) throw broken
       all.add(c.id)
       const ends = c.ends.map((end: any): PortRef => {
-        const key = `${end?.part} ${end?.port}`
-        if (!Number.isSafeInteger(end?.port) || !portsOf(partOf.get(end.part) ?? '')[end.port] || taken.has(key)) throw broken
+        const key = `${c.rope ? 'rope ' : ''}${end?.part} ${end?.port}`
+        if (!Number.isSafeInteger(end?.port) || end.port < 0 || !partOf.has(end.part) || (!c.rope && !portsOf(partOf.get(end.part)!)[end.port]) || taken.has(key)) throw broken
         taken.add(key)
         return { part: end.part, port: end.port }
       })
-      return { id: c.id, ends, ...(c.size && { size: c.size }) }
+      return { id: c.id, ends, ...(c.size && { size: c.size }), ...(c.rope && { rope: c.rope }) }
     })
   }
   if (data.steps === undefined) return project

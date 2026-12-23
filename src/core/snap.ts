@@ -16,7 +16,7 @@ const isMale = (c: Connector) => c.kind in FITS
 export function canJoin(a: Connector, b: Connector): boolean {
   const [male, female] = isMale(a) ? [a, b] : [b, a]
   if (!FITS[male.kind]?.includes(female.kind)) return false
-  return male.size === female.size && (female.through || male.tip === true)
+  return male.size === female.size && (female.through || female.thin || male.tip === true)
 }
 
 /** Whether two connectors that fit already point the right way to join. */

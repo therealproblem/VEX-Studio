@@ -177,23 +177,37 @@ button[aria-current='true']:hover:enabled {
 #color {
   anchor-name: --color;
 }
-#colors {
-  grid-template-columns: repeat(5, auto);
+#open {
+  anchor-name: --open;
+}
+[popover] {
   gap: 0.4rem;
   padding: 0.6rem;
   overflow: visible; /* for the tooltips */
   border: 1px solid var(--line);
   border-radius: 6px;
 }
-#colors:popover-open {
+[popover]:popover-open {
   display: grid;
 }
+#colors {
+  grid-template-columns: repeat(5, auto);
+}
+#files button {
+  padding: 0.35rem 0.75rem;
+  text-align: left;
+}
 @supports (position-area: bottom) {
-  /* Browsers without this show the picker in the middle of the page. */
-  #colors {
-    position-anchor: --color;
+  /* Browsers without this show these in the middle of the page. */
+  [popover] {
     position-area: bottom span-right;
     margin: 6px 0;
+  }
+  #colors {
+    position-anchor: --color;
+  }
+  #files {
+    position-anchor: --open;
   }
 }
 #colors [data-tip] {

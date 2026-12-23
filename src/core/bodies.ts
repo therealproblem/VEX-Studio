@@ -18,6 +18,9 @@ const TURNTABLES: Record<string, Vec3> = {
   '228-2500-197': [0, 1, 0], '228-2500-199': [0, 1, 0], '228-2500-200': [0, 1, 0], '228-2500-196': [0, 0, 1], '228-2500-202': [0, 0, 1], // XL
 }
 
+/** The size of a ball and the sockets it turns in. */
+const BALL = 9
+
 /** Two bodies that can only turn against each other, around a line. */
 export interface Hinge {
   /** Indices of the two bodies. */
@@ -93,8 +96,8 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>): Bod
       }
     } else if (hole.kind === 'hole') turns('shaft')
     else if (hole.kind === 'socket' && byId.get(b)!.part === MOTOR) turns('motor')
-    // A belt goes around more than one wheel, and each turns inside it.
-    else if (hole.kind === 'tire' && connectorsOf(b).filter((c) => c.kind === 'tire').length > 1) turns('shaft')
+    // A tread belt goes around more than one wheel, and each turns inside it.
+    else if (hole.size === BALL || (hole.kind === 'tire' && connectorsOf(b).filter((c) => c.kind === 'tire').length > 1)) turns('shaft')
     else weld(a, b)
   }
   const tables = parts.filter((p) => TURNTABLES[p.part])
@@ -105,7 +108,7 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>): Bod
       if (isAround && p.part !== q.part) turning.push({ a: p.id, b: q.id, at: [p.position, p.position], axis, kind: 'shaft' })
     }
   })
-  // The battery and the rubber collars have no connectors at all. They stay in what is around them.
+  // The battery has no connectors at all. It stays in what is around it.
   const middleOf = (p: PlacedPart) => add(p.position, rotate(p.rotation, times(add(...library.get(p.part)!.box), 0.5)))
   for (const p of parts.filter((p) => !library.get(p.part)!.connectors.length)) {
     const around = parts.find((q) => {

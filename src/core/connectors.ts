@@ -4,7 +4,7 @@ import { add, anySide, cross, distance, dot, flatten, length, times, unit, type 
 /**
  * A point where one part can join another.
  * hole takes pin or shaft, socket takes shaft, tire takes rim.
- * Chain uses rim and tire too. A link's bar turns inside the eyes of the next link, and both ends fit the gaps of a sprocket.
+ * Balls and twist lock collars use rim and tire too. So does chain: a link's bar turns inside the eyes of the next link, and both ends fit the gaps of a sprocket.
  */
 export interface Connector {
   kind: 'hole' | 'pin' | 'socket' | 'shaft' | 'rim' | 'tire'
@@ -18,6 +18,8 @@ export interface Connector {
   through?: boolean
   /** The last layer before the end of a pin or shaft: the only one that fits a hole with a closed end. */
   tip?: boolean
+  /** A hole in a plastic sheet, which is held by a pin's flange. Any layer of the pin fits, but it only goes in from this side. */
+  thin?: boolean
   /** Millimetres. Only rims and tires have one, and both must match. */
   size?: number
   /** Chain: how far a link here leans in from straight on, in radians. 0 on the next link, half a tooth in a sprocket's gaps. */
@@ -31,6 +33,8 @@ const HOLE_RECESS = 0.765
 const PIN_RIDGE = 2.3
 /** From where a pin's straight side ends, just below its tip, back to the middle of the layer it fills. */
 const PIN_END_TO_LAYER = 2.264
+/** The holes of plastic sheets fit around a pin's flange. The recess in a ball is nearly as wide: 3.23. */
+const SHEET = { radius: 3.25, thickest: 0.5 }
 const SQUARE = { smallest: 3.1, largest: 3.35 }
 /** Shorter square pegs are details on panels and ratchets. */
 const SHORTEST_SHAFT = 5
@@ -214,6 +218,9 @@ export function findConnectors(body: Mesh, mesh: Mesh): Connector[] {
   const walls = findWalls(body)
   const round = findHoles(walls).flatMap((hole) => {
     if (Math.abs(hole.radius - PIN_HOLE_RADIUS) < 0.03) return holeLayers('hole', hole, anySide(hole.axis), mesh)
+    // The sheet lies between two layers, so the layers on both sides of it are where a pin can be.
+    if (Math.abs(hole.radius - SHEET.radius) < 0.01 && hole.depth < SHEET.thickest)
+      return [1, -1].map((way): Connector => ({ kind: 'hole', at: add(hole.center, hole.axis, (way * HALF_PITCH) / 2), dir: times(hole.axis, -way), side: anySide(hole.axis), thin: true }))
     // Rubber collars grip a square shaft with a slightly smaller round hole.
     if (hole.radius > 1.5 && hole.radius < 1.7) return holeLayers('socket', hole, anySide(hole.axis), mesh)
     return []
