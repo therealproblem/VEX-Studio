@@ -45,6 +45,8 @@ export interface Carry {
   snappedAt: Vec3 | null
   /** How far the lead leans in at the sprocket gap it is snapped to. 0 anywhere else. */
   lean: number
+  /** How many gaps a drag has gone around the sprocket. Below 0 is the other way than the lead first pointed. */
+  wound: number
 }
 
 export function startCarry(
@@ -82,6 +84,7 @@ export function startCarry(
     pose: lead,
     snappedAt: null,
     lean: 0,
+    wound: 0,
   }
 }
 
@@ -134,6 +137,7 @@ function findTarget(carry: Carry, view: View, x: number, y: number): Target | un
 export function aimCarry(carry: Carry, view: View, library: Map<string, Part>, x: number, y: number) {
   const target = findTarget(carry, view, x, y)
   carry.turned = []
+  carry.wound = 0
   if (target) {
     const held: Pose = { position: [0, 0, 0], rotation: carry.rotation }
     const isStraight = (c: Connector) => inLine(inWorld(c, held), target)
@@ -152,6 +156,7 @@ export function aimCarry(carry: Carry, view: View, library: Map<string, Part>, x
   }
 
   carry.snappedAt = null
+  carry.lean = 0
   const shape = library.get(carry.lead.part)!
   const level = carry.kind === 'new' ? 0 : (carry.grabbed ?? carry.lead.position)[1]
   const at = view.onLevel(x, y, level)
@@ -174,6 +179,7 @@ export function aimCarry(carry: Carry, view: View, library: Map<string, Part>, x
  * From a sprocket it leaves straight on, one way or the other.
  */
 export function stretchCarry(carry: Carry, start: Pose, view: View, library: Map<string, Part>, x: number, y: number) {
+  carry.wound = 0
   const { male, female } = rowEnds(library.get(carry.lead.part)!)!
   const step = add(male.at, female.at, -1)
   const isJoint = (c: Connector) => carry.snappedAt !== null && distance(inWorld(c, start).at, carry.snappedAt) < 0.01
@@ -213,6 +219,52 @@ export function stretchCarry(carry: Carry, start: Pose, view: View, library: Map
   }))
   // The next part handed out then carries straight on from the row.
   Object.assign(carry, { pose: best.pose, rotation: best.pose.rotation, spin: 0, flip: false })
+}
+
+/**
+ * Lays chain from `start`, where the held link was when the drag began, around the sprocket it is on to the pointer.
+ * It winds and unwinds with the pointer, either way around, and stops where other chain is in the way.
+ */
+export function windCarry(carry: Carry, start: Pose, view: View, x: number, y: number) {
+  const { lead, lean, own, targets } = carry
+  const hinge = carry.snappedAt!
+  const joint = own.map((c) => inWorld(c, start)).find((c) => distance(c.at, hinge) < 0.01)!
+  const spun = (lean * carry.gapSpin) / (Math.PI / 2)
+  const outward = rotate(turn(joint.dir, lean - spun), joint.side)
+  const center = add(hinge, outward, -HALF_PITCH / 2 / Math.sin(lean))
+  const teeth = Math.round(Math.PI / lean)
+  const turnAround = (pose: Pose, by: Quat, middle: Vec3): Pose => ({
+    rotation: compose(by, pose.rotation),
+    position: tidy(add(middle, rotate(by, add(pose.position, middle, -1)))),
+  })
+  const toGap = (i: number) => turn(joint.dir, -2 * lean * i)
+
+  const off = Array.from({ length: teeth }, (_, i) => {
+    const spot = view.project(add(center, rotate(toGap(i), add(hinge, center, -1))))
+    return Math.hypot(spot.x - x, spot.y - y)
+  })
+  // The shorter way from the last gap, so going all the way around closes the chain instead of starting over.
+  const moved = off.indexOf(Math.min(...off)) - carry.wound
+  carry.wound += moved - teeth * Math.round(moved / teeth)
+
+  /** Whether both ends of a link are in free gaps, and it doesn't lie on top of another link. */
+  const isFree = (pose: Pose) => {
+    const met = own.flatMap((c) => targets.filter((t) => canJoin(c, t) && distance(inWorld(c, pose).at, t.at) < 0.1))
+    const links = met.filter((t) => t.lean === 0).map((t) => t.on)
+    return met.filter((t) => t.lean).length === 2 && new Set(links).size === links.length
+  }
+  const way = Math.sign(carry.wound)
+  const bent = turnAround(start, turn(joint.dir, -spun), hinge)
+  const first = way < 0 ? turnAround(bent, turn(outward, Math.PI), hinge) : bent
+  const poses = Array.from({ length: Math.min(Math.abs(carry.wound), teeth) }, (_, i) => turnAround(first, toGap(i * way), center))
+  const blocked = poses.findIndex((pose) => !isFree(pose))
+  const links = blocked < 0 ? poses : poses.slice(0, blocked)
+  if (!links.length) links.push(start)
+
+  carry.pose = links[0]
+  carry.parts = links.map((pose, i) => follow({ ...lead, ...pose, id: lead.id + i }, carry.pose, lead))
+  // The next link handed out then goes on around.
+  Object.assign(carry, { rotation: links.at(-1)!.rotation, spin: 0, flip: false })
 }
 
 function lowest(shape: Part, rotation: Quat): number {

@@ -103,6 +103,8 @@ export const CHINESE = {
   'Click to place. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.': '点击放置。R 旋转，T 前后翻转，Y 左右翻转，Tab 换下一个孔，Esc 停止。',
   'Click to place one, or drag to lay a row. Right-drag to look around. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.':
     '点击放置一个，拖动可连续放置一排。按住右键拖动转动视角。R 旋转，T 前后翻转，Y 左右翻转，Tab 换下一个孔，Esc 停止。',
+  'Click to place, drag for a row, Shift-drag around the sprocket. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.':
+    '点击放置一个，拖动放置一排，按住 Shift 拖动可绕链轮。R 旋转，T 前后翻转，Y 左右翻转，Tab 换下一个孔，Esc 停止。',
   'Pick a step, or use the arrow keys. Drag to look around, scroll to zoom. Esc goes back to building.':
     '选择一个步骤，或使用方向键。拖动转动视角，滚动缩放。按 Esc 返回搭建。',
   'This is how the manual prints. Change steps and views under Steps. Esc goes back to building.':
