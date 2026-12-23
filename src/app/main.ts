@@ -62,16 +62,23 @@ function say(message: typeof said) {
 }
 const sayNothing = () => say(() => '')
 
+/** Shows what can be done now. Each key in the text looks like one. */
+function showHint(text: string) {
+  const pieces = text.split(/(Shift|Tab|Esc|Delete|[Aa]rrow keys|方向键|\b[EQRTY]\b)/) // every second one is a key
+  get('hint').replaceChildren(...pieces.map((piece, i) => (i % 2 ? Object.assign(document.createElement('kbd'), { textContent: piece }) : piece)))
+}
+
 function render() {
   const count = history.present.parts.length
   get('saved').textContent = t('{0}. {1}', count === 1 ? t('1 part') : t('{0} parts', count), saveState && t(saveState))
   button('undo').disabled = !history.past.length
   button('redo').disabled = !history.future.length
   if (mode !== 'build') {
-    get('hint').textContent =
+    showHint(
       mode === 'steps'
         ? t('Pick a step, or use the arrow keys. Drag to look around, scroll to zoom. Esc goes back to building.')
-        : t('This is how the manual prints. Change steps and views under Steps. Esc goes back to building.')
+        : t('This is how the manual prints. Change steps and views under Steps. Esc goes back to building.'),
+    )
     return
   }
 
@@ -101,7 +108,7 @@ function render() {
   palette.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false')
   if (taken) palette.querySelector(`[data-part="${taken}"]`)!.setAttribute('aria-pressed', 'true')
 
-  get('hint').textContent = wiring
+  const hint = wiring
     ? !spots.length
       ? wiring.from
         ? t('Nothing to connect it to. A cable goes between the Robot Brain and a motor or sensor. Esc stop.')
@@ -116,10 +123,11 @@ function render() {
         : t('Click to place one, or drag to lay a row. Right-drag to look around. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
       : t('Click to place. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
     : !nothing
-      ? t('Drag to move. Shift-drag splits it: what you pull away from stays. Arrow keys nudge, E and Q raise and lower, R rotate, T tip over, Y roll sideways.')
+      ? t('Drag to move, Shift-drag to pull apart. Arrow keys nudge, E and Q raise and lower, R rotate, T tip over, Y roll sideways.')
       : selected.size
         ? cableHint
         : t('Pick a part on the left. Drag empty space to look around, scroll to zoom.')
+  showHint(hint)
 
   if (nothing || carry || wiring) return
   const [{ part }] = selectedParts()

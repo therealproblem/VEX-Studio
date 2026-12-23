@@ -412,6 +412,7 @@ test('the bottom bar names what is selected', async ({ page }) => {
   await expect(page.locator('#saved')).toContainText('Saved')
   expect(await height()).toBe(before) // parts would shift under the pointer
   await expect(page.locator('#hint')).toContainText('Selected: 3x3 Plate Drag to move')
+  await expect(page.locator('#hint kbd')).toHaveText(['Shift', 'Arrow keys', 'E', 'Q', 'R', 'T', 'Y'])
   await studio.press('ControlOrMeta+a')
   await expect(name).toHaveText('2 parts')
   await studio.press('Escape')
