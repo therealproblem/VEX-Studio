@@ -197,3 +197,108 @@ test('a piece built on its own is shown alone, then joined on', async ({ page },
   await expect(page.locator('.page').nth(3)).toContainText('Join piece 1 on.')
   await page.locator('.page').nth(3).screenshot({ path: info.outputPath('join.png') })
 })
+
+test('the VEX manual style lays the manual out like a VEX booklet', async ({ page }, info) => {
+  const errors: string[] = []
+  page.on('console', (m) => (m.type() === 'error' || m.text().includes('GL_INVALID')) && errors.push(m.text()))
+  const project = await drivetrain()
+  await openSteps(page, project)
+  await row(page, 2).click()
+  await page.getByLabel('Step name').fill('Middle beam')
+  await page.getByLabel('Step name').press('Enter')
+  await button(page, 'Manual').click()
+  await page.getByLabel('Style').selectOption({ label: 'VEX manual style' })
+  await expect(button(page, 'Print or save as PDF')).toBeEnabled({ timeout: 20_000 })
+
+  const pages = page.locator('.page')
+  await expect(page.locator('#manual-note')).toHaveText(`${await pages.count()} pages.`)
+  await expect(pages.first()).toHaveText('Build instructionsUnofficial. Not made or approved by VEX Robotics.')
+  await expect(pages.nth(1)).toContainText(`All parts (${project.parts.length})`)
+  await expect(pages.nth(1)).toContainText('2x12 Beam')
+  expect(await page.locator('.gear').allTextContents()).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'])
+  await expect(page.getByRole('heading', { name: 'Step 2: Middle beam' })).toHaveText('2Middle beam')
+
+  // The first step is one beam. The second adds pins, so it is shown before and after they go in.
+  await expect(pages.nth(2).locator('article')).toHaveCount(2)
+  await expect(pages.nth(2).locator('.foot')).toHaveText('03')
+  const [first, second] = [0, 1].map((i) => pages.nth(2).locator('article').nth(i))
+  await expect(first.locator('.strip')).toHaveText('2x12x1')
+  await expect(first.locator('.shot')).toHaveCount(1)
+  await expect(second.locator('.strip')).toHaveText('1x1x4')
+  await expect(second.locator('.shot')).toHaveCount(2)
+
+  // Nothing sticks out of a page, and each prints on a sheet of its own whatever the paper.
+  const sticksOut = await pages.evaluateAll((all) => all.filter((e) => e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1).length)
+  expect(sticksOut).toBe(0)
+  for (const options of [{ preferCSSPageSize: true }, { format: 'A4', landscape: true }, { format: 'Letter', landscape: true }] as const) {
+    const pdf = await page.pdf(options)
+    await writeFile(info.outputPath(`booklet-${'format' in options ? options.format : 'own'}.pdf`), pdf)
+    expect(pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)).toHaveLength(await pages.count())
+    if (!('format' in options)) expect(pdf.toString('latin1')).toMatch(/\/MediaBox\s*\[0 0 612 414\]/)
+  }
+  expect(errors).toEqual([])
+})
+
+test('leaving the manual while a booklet is being drawn leaves the view alone', async ({ page }) => {
+  await openSteps(page, await drivetrain())
+  await page.getByLabel('Style').selectOption('vex')
+  await row(page, 6).click()
+  await page.mouse.move(5, 5)
+  const view = page.locator('#view')
+  const before = await view.screenshot()
+  for (const drawn of [1, 3, 4]) {
+    await button(page, 'Manual').click()
+    await page.waitForFunction((count) => document.querySelectorAll('.page').length >= count, drawn, { polling: 5 })
+    await button(page, 'Steps').click()
+    const pages = await page.locator('.page').count()
+    await page.mouse.move(5, 5)
+    await page.waitForTimeout(700) // long enough for a picture that shouldn't be drawn
+    expect((await view.screenshot()).equals(before)).toBe(true)
+    await expect(page.locator('.page')).toHaveCount(pages)
+  }
+})
+
+test('the build can be named, and the name goes on the cover', async ({ page }) => {
+  const studio = await openSteps(page, await drivetrain())
+  await page.getByLabel('Style').selectOption('vex')
+  await button(page, 'Manual').click()
+  const cover = page.locator('.cover h2')
+  const name = page.getByLabel('Build name')
+  await expect(cover).toHaveText('Build instructions')
+
+  // Naming it while the pages are still being drawn, or after, doesn't draw them again.
+  const first = await page.locator('.cover img').getAttribute('src')
+  await name.fill('Ball lifter')
+  await name.press('Enter')
+  await expect(cover).toHaveText('Ball lifterBuild instructions')
+  await expect(button(page, 'Print or save as PDF')).toBeEnabled({ timeout: 20_000 })
+  await name.fill(' Ball lifter 2 ')
+  await button(page, 'Steps').click()
+  await button(page, 'Manual').click()
+  await expect(cover).toHaveText('Ball lifter 2Build instructions')
+  expect(await page.locator('.cover img').getAttribute('src')).toBe(first)
+  await name.fill('Something else')
+  await name.press('Escape')
+  await expect(name).toHaveValue('Ball lifter 2')
+
+  // It is saved with the build, and its file is called after it.
+  expect((await studio.project()).name).toBe('Ball lifter 2')
+  await page.keyboard.press('Escape')
+  const [download] = await Promise.all([page.waitForEvent('download'), button(page, 'Save file').click()])
+  expect(download.suggestedFilename()).toBe('Ball lifter 2.vexstudio.json')
+  await expect(page.locator('#saved')).toContainText('Saved in this browser')
+  await page.reload()
+  await studio.ready()
+  await button(page, 'Manual').click()
+  await expect(name).toHaveValue('Ball lifter 2')
+  await expect(cover).toHaveText('Ball lifter 2Build instructions')
+
+  // The demos have names. A new project has none.
+  await page.keyboard.press('Escape')
+  await button(page, 'Open file').click()
+  await button(page, 'BaseBot').click()
+  await expect(page.locator('#message')).toContainText('Opened BaseBot')
+  expect((await studio.project()).name).toBe('BaseBot')
+  await button(page, 'New').click()
+  expect((await studio.project()).name).toBeUndefined()
+})

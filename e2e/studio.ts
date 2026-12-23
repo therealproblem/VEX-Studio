@@ -10,6 +10,7 @@ declare const studio: {
   library: Map<string, Part>
   project(): Project
   joints(): Joint[]
+  faded(): number[]
 }
 
 /** Works the app with the mouse and keyboard only. The page is asked where things are, never told to change them. */
@@ -29,6 +30,8 @@ export class Studio {
 
   project = () => this.page.evaluate(() => studio.project())
   joints = () => this.page.evaluate(() => studio.joints())
+  /** The parts that are faded because they are in the way. */
+  faded = () => this.page.evaluate(() => studio.faded().sort((a, b) => a - b))
   lastId = async () => (await this.project()).parts.at(-1)!.id
 
   private connectors = (id: number): Promise<Connector[]> =>

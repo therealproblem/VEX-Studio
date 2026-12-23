@@ -15,12 +15,14 @@
         <button id="book" aria-pressed="false" aria-label="Manual" data-tip="Manual"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6c-2-1.5-5-2-8-2v14c3 0 6 .5 8 2 2-1.5 5-2 8-2V4c-3 0-6 .5-8 2zM12 6v14"/></svg></button>
         <button id="gravity" aria-pressed="false" aria-label="Gravity" data-tip="Gravity (G)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M12 11v6M9.5 14.5L12 17l2.5-2.5"/><rect x="8.5" y="3" width="7" height="5"/></svg></button>
         <button id="fit" aria-label="Show all" data-tip="Show all (F)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><rect x="9" y="9" width="6" height="6"/></svg></button>
+        <button id="see-through" aria-pressed="false" aria-label="See through" data-tip="See through (fades what hides the outlined parts)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6V4h11v11h-2"/><rect x="4" y="9" width="11" height="11" stroke-dasharray="2.2 2.2"/></svg></button>
         <span id="style-button" data-tip="Style">
           <svg viewBox="0 0 34 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16M12 8h6.9M12 12h8M12 16h6.9M26 10.5l3 3 3-3"/></svg>
           <select id="style" aria-label="Style">
             <option value="standard">Standard</option>
             <option value="realistic">Realistic</option>
             <option value="instructions">Instructions</option>
+            <option value="vex">VEX manual style</option>
             <option value="blueprint">Blueprint</option>
           </select>
         </span>
@@ -63,6 +65,7 @@
         <button id="auto-steps" aria-label="Work out all steps again" data-tip="Work out all steps again (drops your changes)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12a7 7 0 1 1 2 5l-3-3M4 19v-5h5"/></svg></button>
       </div>
       <div role="toolbar" aria-label="Manual" data-mode="manual" hidden>
+        <input id="build-name" aria-label="Build name" placeholder="Name this build" maxlength="60" autocomplete="off" />
         <button id="print">Print or save as PDF</button>
       </div>
       <button id="dark" aria-pressed="false" aria-label="Dark theme" data-tip="Dark theme"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg></button>

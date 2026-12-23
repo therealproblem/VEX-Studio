@@ -2,7 +2,7 @@ import { openAnchors, tieOf } from '../core/anchors.ts'
 import { addLengths, CABLE, fitCables, layCables, LENGTHS, openPorts, samePort } from '../core/cables.ts'
 import { isWords, language, partName, searchWords, setLanguage, t, type Language } from '../core/language.ts'
 import type { Part, PartListing } from '../core/part.ts'
-import { commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo, type Cable, type Camera, type History, type PlacedPart, type PortRef, type Pose, type Project } from '../core/project.ts'
+import { commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo, type Cable, type Camera, type History, type PlacedPart, type PortRef, type Pose, type Project, type Step } from '../core/project.ts'
 import { HALF_PITCH } from '../core/shape.ts'
 import { findJoints, follow, inWorld, joinedTo, pullOff, rowEnds } from '../core/snap.ts'
 import { add, compose, NO_TURN, times, turn, type Vec3 } from '../core/vec.ts'
@@ -14,6 +14,7 @@ import { aimCarry, carriedParts, HIDDEN_SNAP_DISTANCE, SNAP_DISTANCE, startCarry
 import type { Style } from './drawing.ts'
 import { startFall, type Fall } from './fall.ts'
 import { createManual } from './manual.ts'
+import { nameBox } from './name-box.ts'
 import { createPlanner } from './planner.ts'
 import { createStepsPanel } from './steps-panel.ts'
 import { createView } from './view.ts'
@@ -23,6 +24,7 @@ const STORE = 'vex-studio.project'
 const LANGUAGE_STORE = 'vex-studio.language'
 const THEME_STORE = 'vex-studio.theme'
 const STYLE_STORE = 'vex-studio.style'
+const SEE_THROUGH_STORE = 'vex-studio.see-through'
 const COLORS = { White: '#f2f2f2', Grey: '#9a9da1', Black: '#2b2d30', Red: '#d22630', Orange: '#ff8200', Yellow: '#ffcd00', Green: '#00933b', Blue: '#0077c8', Purple: '#5f259f', Pink: '#e0458b' }
 
 const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
@@ -42,12 +44,22 @@ const view = createView(canvas, library)
 const savedStyle = localStorage.getItem(STYLE_STORE)
 if ([...stylePicker.options].some((o) => o.value === savedStyle)) stylePicker.value = savedStyle!
 view.setStyle(stylePicker.value as Style)
+function setSeeThrough(is: boolean) {
+  view.setSeeThrough(is)
+  button('see-through').setAttribute('aria-pressed', String(is))
+}
+setSeeThrough(localStorage.getItem(SEE_THROUGH_STORE) === 'on')
 const plan = createPlanner(library)
-const steps = createStepsPanel(view, library, pictures, plan, (next) => {
+function saveSteps(next?: Step[]) {
   const { steps: _, ...project } = history.present
   change(next ? { ...project, steps: next } : project)
+}
+const steps = createStepsPanel(view, library, pictures, plan, saveSteps)
+const manual = createManual(view, library, pictures, plan, new Map(Object.entries(COLORS).map(([name, color]) => [color, name])), saveSteps)
+const showName = nameBox(get('build-name'), () => history.present.name ?? '', (name) => {
+  const { name: _, ...project } = history.present
+  change({ ...project, ...(name && { name }) })
 })
-const manual = createManual(view, library, pictures, plan, new Map(Object.entries(COLORS).map(([name, color]) => [color, name])))
 let mode: 'build' | 'steps' | 'manual' | 'gravity' = 'build'
 /** Where the camera stood when building was last left. */
 let buildView: Camera | null = null
@@ -82,6 +94,7 @@ function showHint(text: string) {
 function render() {
   const count = history.present.parts.length
   get('saved').textContent = t('{0}. {1}', count === 1 ? t('1 part') : t('{0} parts', count), saveState && t(saveState))
+  showName()
   button('undo').disabled = !history.past.length
   button('redo').disabled = !history.future.length
   if (mode !== 'build') {
@@ -219,6 +232,7 @@ function setHistory(next: History) {
   clearTimeout(saveTimer)
   saveTimer = window.setTimeout(saveNow, 300)
   if (mode === 'steps') steps.open(history.present)
+  if (mode === 'manual') manual.open(history.present)
   render()
 }
 
@@ -281,7 +295,7 @@ async function restore() {
 function saveFile() {
   const link = document.createElement('a')
   link.href = URL.createObjectURL(new Blob([JSON.stringify(history.present)], { type: 'application/json' }))
-  link.download = 'robot.vexstudio.json'
+  link.download = `${history.present.name ?? 'robot'}.vexstudio.json`
   link.click()
   URL.revokeObjectURL(link.href)
 }
@@ -735,7 +749,7 @@ for (const type of ['keydown', 'keyup'] as const)
 const onClick: Record<string, (e: MouseEvent) => void> = {
   new: () => {
     drop(false)
-    if (!history.present.parts.length) return
+    if (!history.present.parts.length && !history.present.name) return
     change(EMPTY)
     say(() => t('Started a new project. Undo brings back the old one.'))
   },
@@ -745,6 +759,12 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
   'clawbot-gen1': () => void openProject(clawbotGen1, () => t('Clawbot (1st generation)')),
   'drive-base-gen1': () => void openProject(driveBaseGen1, () => t('Drive base (1st generation)')),
   save: saveFile,
+  'see-through': () => {
+    setSeeThrough(!view.isSeeThrough())
+    localStorage.setItem(SEE_THROUGH_STORE, view.isSeeThrough() ? 'on' : 'off')
+    manual.forget()
+    if (mode === 'manual') manual.open(history.present)
+  },
   undo: () => travel(undo),
   redo: () => travel(redo),
   copy: () => carryCopies(selectedParts()),
@@ -927,5 +947,5 @@ if (import.meta.env.DEV) {
     const placed = history.present.parts.filter((p) => p.id === part)
     return view.project(openPorts(placed, [], null)[port].at)
   }
-  Object.assign(window, { studio: { locate, locatePort, library, project: () => history.present, joints: () => findJoints(history.present.parts, library), steps: steps.look } })
+  Object.assign(window, { studio: { locate, locatePort, library, project: () => history.present, joints: () => findJoints(history.present.parts, library), steps: steps.look, faded: () => [...view.blocking()] } })
 }

@@ -28,12 +28,19 @@ test('a saved project opens exactly as it was', () => {
   expect(parseProject(JSON.stringify(project))).toEqual(project)
 })
 
+test('the name is saved with the project, and one that is no text is dropped', () => {
+  const named = { ...project, name: 'Ball lifter' }
+  expect(parseProject(JSON.stringify(named))).toEqual(named)
+  expect(removeParts(named, new Set([1])).name).toBe('Ball lifter')
+  for (const name of [7, null, '  ']) expect(parseProject(JSON.stringify({ ...project, name }))).toEqual(project)
+})
+
 test('steps are saved with the project, and forget parts that are deleted', () => {
   const camera = { position: [9, 9, 9], target: [0, 0, 0], aspect: 1.5 } as const
   const steps = [
     { piece: 0, parts: [1], name: 'Base', camera: { ...camera, position: [...camera.position], target: [...camera.target] } },
-    { piece: 1, parts: [2] },
-    { piece: 0, parts: [], joins: 1 },
+    { piece: 1, parts: [2], seeThrough: false },
+    { piece: 0, parts: [], joins: 1, seeThrough: true },
   ] as Step[]
   const saved = { ...project, steps }
   expect(parseProject(JSON.stringify(saved))).toEqual(saved)
@@ -55,6 +62,7 @@ test.each([
   ['pieces joined to each other', withSteps({ piece: 1, parts: [1] }, { piece: 2, parts: [2] }, { piece: 1, parts: [], joins: 2 }, { piece: 2, parts: [], joins: 1 })],
   ['a piece that is never joined', withSteps({ piece: 1, parts: [1] })],
   ['a camera inside what it looks at', withSteps({ piece: 0, parts: [1], camera: { position: [1, 1, 1], target: [1, 1, 1], aspect: 1 } })],
+  ['a see-through setting that is neither on nor off', withSteps({ piece: 0, parts: [1], seeThrough: 'yes' })],
   ['text', 'hello'],
   ['another JSON file', '{"parts":[]}'],
   ['null', 'null'],

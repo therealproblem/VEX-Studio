@@ -1,12 +1,13 @@
 import { asParts, cablesAddedIn, cablesWithin, fitCables, layCables } from '../core/cables.ts'
 import { mergeStep, moveStep, splitStep } from '../core/edit-steps.ts'
-import { guideLines, movedBy } from '../core/explode.ts'
+import { guidesFor, movedBy } from '../core/explode.ts'
 import { language, partName, t } from '../core/language.ts'
 import type { Part } from '../core/part.ts'
 import type { PlacedPart, Project, Step } from '../core/project.ts'
 import { findJoints, type Joint } from '../core/snap.ts'
 import { addedIn, builtBy } from '../core/steps.ts'
 import { add } from '../core/vec.ts'
+import { nameBox } from './name-box.ts'
 import type { Planner } from './planner.ts'
 import type { StepsAnswer } from './steps.worker.ts'
 import type { View } from './view.ts'
@@ -64,12 +65,12 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
     const fresh = picked.size ? picked : now ? addedIn(steps, chosen!) : new Set(answer?.plan.stuck)
     const outlined = new Set(fresh)
     if (now && !picked.size) for (const c of cablesWithin(project?.cables, ids)) if (c.ends.some((end) => fresh.has(end.part))) outlined.add(c.id)
-    view.show(withCables(ids), outlined, null, answer ? guideLines(joints, parts, movedNow(ids), library) : [])
+    view.show(withCables(ids), outlined, null, answer ? guidesFor(joints, parts, movedNow(ids), library) : [])
 
     renderList()
     slider.disabled = !answer || steps.length < 2
     name.disabled = !now
-    if (document.activeElement !== name) name.value = now?.name ?? ''
+    showName()
     button('earlier').disabled = !now || !moveStep(steps, chosen!, -1)
     button('later').disabled = !now || !moveStep(steps, chosen!, 1)
     button('merge').disabled = !now || !mergeStep(steps, chosen!)
@@ -185,6 +186,7 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
   const move = (by: 1 | -1) => chosen !== null && edit(moveStep(steps, chosen, by), chosen + by)
 
   function open(next: Project) {
+    const wasOpen = isOpen
     isOpen = true
     const seenFrom = step()?.camera
     const isSame = project?.parts === next.parts
@@ -201,8 +203,8 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
     if (isSame && next.steps) steps = next.steps
     if (chosen !== null && chosen >= steps.length) chosen = null
     render()
-    if (!isSame) look()
-    else if (step()?.camera !== seenFrom) look()
+    // The manual and building move the camera.
+    if (!isSame || !wasOpen || step()?.camera !== seenFrom) look()
     if (!parts.size) return
 
     plan(next).then(
@@ -223,16 +225,7 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
     )
   }
 
-  name.addEventListener('change', () => {
-    const text = name.value.trim()
-    if (text !== (step()?.name ?? '')) change(({ name: _, ...now }) => ({ ...now, ...(text && { name: text }) }))
-  })
-  name.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape' && e.key !== 'Enter') return
-    e.stopPropagation() // Escape would leave the steps
-    if (e.key === 'Escape') name.value = step()?.name ?? ''
-    name.blur()
-  })
+  const showName = nameBox(name, () => step()?.name ?? '', (text) => change(({ name: _, ...now }) => ({ ...now, ...(text && { name: text }) })))
   const onClick: Record<string, () => void> = {
     earlier: () => move(-1),
     later: () => move(1),

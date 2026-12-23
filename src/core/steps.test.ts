@@ -1,11 +1,11 @@
 import { expect, test } from 'vitest'
 import type { Connector } from './connectors.ts'
-import { guideLines, movedBy, planSplit } from './explode.ts'
+import { guidesFor, movedBy, planPulls, planSplit } from './explode.ts'
 import type { Part } from './part.ts'
 import type { PlacedPart } from './project.ts'
 import { findJoints, inWorld, join } from './snap.ts'
 import { mergeStep, moveStep, splitStep } from './edit-steps.ts'
-import { builtBy, checkSteps, planSteps, type Plan } from './steps.ts'
+import { addedIn, builtBy, checkSteps, planSteps, type Plan } from './steps.ts'
 import { add, dot, NO_TURN, rotate, times, type Vec3 } from './vec.ts'
 
 /** Lowest and highest corner. */
@@ -186,6 +186,18 @@ test('locked halves are built as separate pieces, then joined', () => {
   expect(a).toEqual(b)
   expect(Math.abs(a[0])).toBeGreaterThan(10)
   for (const [id, by] of moved) if (!piece.has(id)) expect(by).toEqual([0, 0, 0])
+
+  // Shown one step at a time, only what the step adds has come off, a piece in one go.
+  const pulls = planPulls(plan, parts, library)
+  expect(pulls).toHaveLength(plan.steps.length)
+  pulls.forEach((moves, i) => {
+    const added = addedIn(plan.steps, i)
+    const pulled = movedBy(moves, builtBy(plan.steps, i), i, 1)
+    for (const [id, by] of pulled) if (!added.has(id)) expect(by).toEqual([0, 0, 0])
+    if (i < last) return
+    expect(pulled.get([...piece][0])).toEqual(pulled.get([...piece][1]))
+    expect(Math.abs(pulled.get([...piece][0])![0])).toBeGreaterThan(10)
+  })
 })
 
 test('parts in the same place are reported as stuck, and the rest still gets steps', () => {
@@ -218,10 +230,15 @@ test('guide lines join what was pulled apart, straight along the joint', () => {
   const parts = new Map([put(1, 'beam'), put(2, 'pin', [0, 0, 3.175])].map((p) => [p.id, p]))
   const joints = findJoints([...parts.values()], library)
   expect(joints).toHaveLength(1)
-  const lines = (by: Vec3) => guideLines(joints, parts, new Map([[1, [0, 0, 0]], [2, by]]), library)
-  expect(lines([0, 0, 0])).toEqual([])
-  expect(lines([0, 0, 20])).toEqual([[[0, 0, 20], [0, 0, 0]]])
-  expect(lines([20, 0, 20])).toEqual([])
+  const guides = (by: Vec3) => guidesFor(joints, parts, new Map([[1, [0, 0, 0]], [2, by]]), library)
+  expect(guides([0, 0, 0])).toEqual([])
+  const [line, plug, ...more] = guides([0, 0, 20])
+  expect(more).toEqual([])
+  expect(line).toEqual({ ends: [[0, 0, 20], [0, 0, 0]] })
+  // The plug fills the hole of the beam, which hasn't moved, and shows on both of its sides.
+  expect(plug.plugs).toEqual([2, 1])
+  expect(plug.ends.map((end) => end[2]).sort((a, b) => a - b)).toEqual([-3.1, 3.1])
+  expect(guides([20, 0, 20])).toEqual([])
 })
 
 /** 1 beam, 2 and 3 pins in it, 4 beam on those pins, 5 pin in the outside of 4. */

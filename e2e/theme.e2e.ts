@@ -28,7 +28,7 @@ test('the dark theme changes the app but not the manual', async ({ page }, info)
   await studio.open()
   await page.locator('#file').setInputFiles({ name: 'robot.json', mimeType: 'application/json', buffer: await readFile('e2e/drivetrain.json') })
   await expect(page.locator('#message')).toContainText('Opened')
-  const styles = ['standard', 'realistic', 'instructions']
+  const styles = ['standard', 'realistic', 'instructions', 'vex']
   const light = []
   for (const style of styles) light.push(await exported(page, style))
   expect(light[0].pictures).toHaveLength(10)

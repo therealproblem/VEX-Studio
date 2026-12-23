@@ -179,3 +179,14 @@ test('a cable that no length fits is pointed out', async ({ page }) => {
   await button(page, 'Manual').click()
   await expect(page.locator('#manual-note')).toContainText('the longest is 600 mm', { timeout: 30_000 })
 })
+
+test('a manual page that joins a piece and plugs in a cable has its picture', async ({ page }) => {
+  const cables: Project['cables'] = [{ id: 9, ends: [{ part: BRAIN, port: 5 }, { part: MOTOR, port: 0 }] }]
+  const steps = [{ piece: 0, parts: [BRAIN, COLOR, BUMPER] }, { piece: 1, parts: [MOTOR] }, { piece: 0, parts: [], joins: 1 }]
+  await open(page, { ...robot, cables, steps })
+  await button(page, 'Manual').click()
+  await expect(page.locator('#manual-note')).toContainText('4 pages.', { timeout: 30_000 })
+  const joining = page.locator('.page').nth(2)
+  await expect(joining).toContainText('Join piece 1 on.1 ×200 mm Smart Cable')
+  expect((await joining.locator('.shot img').boundingBox())!.height).toBeGreaterThan(300)
+})

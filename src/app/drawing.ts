@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 
 /** Styles drawn with flat colours and lines, without perspective. The numbers tell the shader which is which. */
-const LOOKS = { instructions: 0, blueprint: 1 }
+const LOOKS = { instructions: 0, blueprint: 1, vex: 2, cover: 3 }
 export type DrawnStyle = keyof typeof LOOKS
 /** Ways to draw the robot, wherever it is shown. */
 export type Style = 'standard' | 'realistic' | DrawnStyle
@@ -12,6 +12,10 @@ export const isDrawn = (style: Style): style is DrawnStyle => style in LOOKS
 export const MARK = 'mark'
 /** Stands in place of that 1 on faded parts. Under a half, so they don't count as new. */
 export const FADED_MARK = 0.25
+/** Stands there on a plugged hole, to tell it from parts when aiming. Under a half too. */
+export const PLUG_MARK = 0.4
+/** How solid faded parts are. */
+export const FADED_OPACITY = 0.5
 /** Half floats count exactly up to 2048. Parts that share a number only lose the line between them. */
 export const markOf = (id: number) => (id % 2047) + 1
 const GUIDE = 2048
@@ -38,6 +42,7 @@ const partVertex = /* glsl */ `
 const partFragment = /* glsl */ `
   uniform vec3 color;
   uniform bool isGuide;
+  uniform float shading;
   in vec3 vNormal;
   in vec3 vTint;
   flat in vec2 vMark;
@@ -46,7 +51,7 @@ const partFragment = /* glsl */ `
   void main() {
     vec3 n = normalize(vNormal);
     vec3 shown = pow(color * vTint, vec3(1.0 / 2.2));
-    float shade = isGuide ? 1.0 : 0.74 + 0.3 * dot(n, normalize(vec3(-0.35, 0.8, 0.5)));
+    float shade = isGuide ? 1.0 : mix(1.0, 0.74 + 0.3 * dot(n, normalize(vec3(-0.35, 0.8, 0.5))), shading);
     paint = vec4(min(shown * shade, 1.0), vMark.y);
     surface = vec4(n, isGuide ? ${GUIDE}.0 : vMark.x);
   }`
@@ -64,13 +69,14 @@ const pageFragment = /* glsl */ `
   uniform vec2 pixel;
   uniform float range, mmPerPixel, scale;
   uniform int look;
-  uniform bool hasNew;
+  uniform bool hasNew, onlyFaded;
   in vec2 at;
   out vec4 result;
 
   void main() {
     vec2 p = gl_FragCoord.xy / scale;
     vec4 own = texture(paint, at);
+    if (onlyFaded && own.a != ${FADED_MARK}) discard;
     float id = texture(surface, at).w;
     float z = texture(depth, at).r;
     float crease = 0.0, border = 0.0, beside = own.a;
@@ -96,7 +102,7 @@ const pageFragment = /* glsl */ `
       color = mix(color, ink, max(crease * 0.6, border));
       if (isGuide) color = vec3(1.0, 0.85, 0.3);
     } else {
-      color = id == 0.0 ? vec3(1.0) : own.rgb;
+      color = id > 0.0 ? own.rgb : look == COVER ? vec3(0.082, 0.455, 0.761) : vec3(1.0);
       if (id == 0.0) color = mix(color, vec3(0.1), border);
       else if (isPart) color *= mix(1.0, 0.42, crease) * mix(1.0, 0.35, border);
       if (hasNew && own.a < 0.5) {
@@ -104,23 +110,22 @@ const pageFragment = /* glsl */ `
         for (int i = 0; i < 24; i++) {
           float turn = float(i) * 0.3927; // sixteen around the outside, eight halfway in
           vec2 off = i < 16 ? vec2(cos(turn), sin(turn)) : vec2(cos(turn * 2.0), sin(turn * 2.0)) * 0.5;
-          near = max(near, texture(paint, at + off * 2.5 * scale * pixel).a);
+          near = max(near, texture(paint, at + off * (look == 0 ? 2.5 : 3.5) * scale * pixel).a);
         }
-        if (near > 0.5) color = vec3(0.86, 0.05, 0.48);
+        if (near > 0.5) color = look == COVER ? vec3(1.0) : vec3(0.86, 0.05, 0.48);
       }
     }
-    if (own.a == ${FADED_MARK}) color = mix(color, look == BLUEPRINT ? vec3(0.07, 0.22, 0.45) : vec3(1.0), 0.65);
-    result = vec4(color, 1.0);
+    result = vec4(color, onlyFaded ? ${FADED_OPACITY} : 1.0);
   }`
 
 /** What draws a part, or a guide line, in the drawn styles. */
-export const drawnMaterial = (color: THREE.ColorRepresentation, isGuide = false) =>
+export const drawnMaterial = (color: THREE.ColorRepresentation, isGuide = false, shading = 1) =>
   new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     vertexShader: partVertex,
     fragmentShader: partFragment,
     side: THREE.DoubleSide,
-    uniforms: { color: { value: new THREE.Color(color) }, isGuide: { value: isGuide } },
+    uniforms: { color: { value: new THREE.Color(color) }, isGuide: { value: isGuide }, shading: { value: shading } },
   })
 
 /** Draws a scene of `drawnMaterial` parts as a printed page: flat colours, dark lines and no perspective. */
@@ -142,16 +147,18 @@ export function createDrawing(renderer: THREE.WebGLRenderer) {
     scale: { value: 1 },
     look: { value: 0 },
     hasNew: { value: false },
+    onlyFaded: { value: false },
   }
   const page = new THREE.Mesh(
     new THREE.PlaneGeometry(2, 2),
     new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
-      defines: { BLUEPRINT: LOOKS.blueprint },
+      defines: { BLUEPRINT: LOOKS.blueprint, COVER: LOOKS.cover },
       vertexShader: pageVertex,
       fragmentShader: pageFragment,
       uniforms,
       depthTest: false,
+      transparent: true,
     }),
   )
   page.frustumCulled = false
@@ -172,7 +179,8 @@ export function createDrawing(renderer: THREE.WebGLRenderer) {
     return flat
   }
 
-  function draw(scene: THREE.Scene, camera: THREE.PerspectiveCamera, focus: THREE.Vector3, style: DrawnStyle, hasNew: boolean) {
+  /** Draws the page without the faded parts, then those over it. */
+  function draw(scene: THREE.Scene, camera: THREE.PerspectiveCamera, focus: THREE.Vector3, style: DrawnStyle, hasNew: boolean, faded: THREE.Object3D[]) {
     renderer.getDrawingBufferSize(size)
     if (target.width !== size.x || target.height !== size.y) target.setSize(size.x, size.y)
 
@@ -194,10 +202,16 @@ export function createDrawing(renderer: THREE.WebGLRenderer) {
     uniforms.scale.value = renderer.getPixelRatio()
     uniforms.look.value = LOOKS[style]
     uniforms.hasNew.value = hasNew
-    renderer.setRenderTarget(target)
-    renderer.render(scene, flat)
-    renderer.setRenderTarget(null)
-    renderer.render(page, flat)
+    for (const onlyFaded of faded.length ? [false, true] : [false]) {
+      for (const o of faded) o.visible = onlyFaded
+      uniforms.onlyFaded.value = onlyFaded
+      renderer.setRenderTarget(target)
+      renderer.render(scene, flat)
+      renderer.setRenderTarget(null)
+      renderer.autoClear = !onlyFaded
+      renderer.render(page, flat)
+      renderer.autoClear = true
+    }
   }
   return { draw, flatten }
 }

@@ -34,6 +34,8 @@ export interface Step {
   name?: string
   /** Left out while the app picks the view. */
   camera?: Camera
+  /** Whether the manual fades what hides the new parts. Left out while it does as the rest of the app does. */
+  seeThrough?: boolean
 }
 
 /** A port on a placed part: the part's id, and which of its ports. For a rope, belt or band, see `anchorsOf`. */
@@ -55,6 +57,8 @@ export interface Cable {
 export interface Project {
   version: 1
   kit: 'vexiq'
+  /** What the user calls the build. */
+  name?: string
   parts: PlacedPart[]
   cables?: Cable[]
   /** The build steps, once the user has changed them. Until then they are worked out from the parts. */
@@ -114,7 +118,8 @@ export function parseProject(text: string): Project {
     ids.add(p.id)
     return { id: p.id, part: p.part, position: p.position, rotation: p.rotation, ...(p.color && { color: p.color }) }
   })
-  const project: Project = { ...EMPTY, parts }
+  const name = typeof data.name === 'string' && data.name.trim()
+  const project: Project = { ...EMPTY, ...(name && { name }), parts }
 
   if (data.cables !== undefined) {
     const broken = new Error(t('The cables in this file are damaged, so the project was not opened.'))
@@ -140,13 +145,14 @@ export function parseProject(text: string): Project {
   const damaged = new Error(t('The build steps in this file are damaged, so the project was not opened.'))
   if (!Array.isArray(data.steps)) throw damaged
   const steps = data.steps.map((s: any): Step => {
-    const { piece, parts, joins, name, camera } = s ?? {}
+    const { piece, parts, joins, name, camera, seeThrough } = s ?? {}
     const ok =
       Number.isSafeInteger(piece) &&
       piece >= 0 &&
       Array.isArray(parts) &&
       (joins === undefined || Number.isSafeInteger(joins)) &&
       (name === undefined || typeof name === 'string') &&
+      (seeThrough === undefined || typeof seeThrough === 'boolean') &&
       (camera === undefined ||
         (numbers(camera?.position, 3) && numbers(camera.target, 3) && numbers([camera.aspect], 1) && camera.aspect > 0 && distance(camera.position, camera.target) > 1))
     if (!ok) throw damaged
@@ -156,6 +162,7 @@ export function parseProject(text: string): Project {
       ...(joins !== undefined && { joins }),
       ...(name && { name }),
       ...(camera && { camera: { position: camera.position, target: camera.target, aspect: camera.aspect } }),
+      ...(seeThrough !== undefined && { seeThrough }),
     }
   })
   if (!areSound(steps, ids)) throw damaged

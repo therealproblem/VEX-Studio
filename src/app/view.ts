@@ -2,16 +2,24 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { isCableShape } from '../core/cables.ts'
+import type { Guide } from '../core/explode.ts'
 import type { Part } from '../core/part.ts'
 import type { Camera, PlacedPart } from '../core/project.ts'
 import type { Vec3 } from '../core/vec.ts'
-import { createDrawing, drawnMaterial, FADED_MARK, isDrawn, MARK, markOf, type Style } from './drawing.ts'
+import { createDrawing, drawnMaterial, FADED_MARK, FADED_OPACITY, isDrawn, MARK, markOf, PLUG_MARK, type Style } from './drawing.ts'
 import { createFloor } from './floor.ts'
+import { createHiddenFinder } from './hidden.ts'
 
 /** The camera comes no closer than this when it fits parts into the view. Millimetres. */
 const CLOSEST = 100
 /** Without perspective, what is behind the camera is on show too, so aiming starts this far back. Millimetres. */
 const FAR_BACK = 100_000
+/** Wide enough to fill a pin hole up to its rim. Millimetres. */
+const PLUG_RADIUS = 2.8
+/** The marks of plugs start here, above those of parts. */
+const FIRST_PLUG = 4096
+/** How much more a view gains from showing a plugged hole than from showing as much of a new part. More than this, and wheels are shown from behind. */
+const PLUG_WORTH = 4
 /** Where to look at a step from: the usual side, then the others from above, then from below. A lower weight needs to show more. */
 const SIDES = [
   { height: 170, turns: [0], weight: 2 },
@@ -20,6 +28,9 @@ const SIDES = [
 ].flatMap(({ height, turns, weight }) =>
   turns.map((turn) => ({ from: new THREE.Vector3(140, height, 260).applyAxisAngle(new THREE.Vector3(0, 1, 0), (turn * Math.PI) / 4), weight })),
 )
+
+/** Where pictures of single parts are taken from. */
+const PART_SIDE = new THREE.Vector3(1, 1.1, 1.6)
 
 /** Ends the name of a batch of faded copies. They are drawn apart from the solid ones, because only they are see-through. */
 const FADED = ' faded'
@@ -61,6 +72,7 @@ function addLights(scene: THREE.Scene) {
   return { sky, sun }
 }
 
+const boxOf = ({ box: [low, high] }: Part) => new THREE.Box3(new THREE.Vector3(...low), new THREE.Vector3(...high))
 const matrixOf = ({ position, rotation }: PlacedPart) =>
   new THREE.Matrix4().compose(new THREE.Vector3(...position), new THREE.Quaternion(...rotation), new THREE.Vector3(1, 1, 1))
 
@@ -94,10 +106,13 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     })
   }
   function drawNow() {
-    if (isDrawn(style)) draw(scene, camera, controls.target, style, hasNew)
+    if (isDrawn(style)) draw(scene, camera, controls.target, style, hasNew, fadedMeshes())
     else renderer.render(scene, camera)
   }
-  controls.addEventListener('change', redraw)
+  controls.addEventListener('change', () => {
+    redraw()
+    lookForHidden()
+  })
   /** Drawn lines have no smoothing of their own, so they are drawn larger and shrunk by the browser. */
   const sharpness = () => (isDrawn(style) ? Math.min(devicePixelRatio + 1, 3) : Math.min(devicePixelRatio, 1.5))
   function resize() {
@@ -115,9 +130,10 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
 
   /** Each shape is stored once and drawn in one go for all its copies. */
   const batches = new Map<string, { layers: Layer[]; meshes: THREE.InstancedMesh[]; room: number; ids: number[]; fresh: number }>()
+  const fadedMeshes = () => [...batches].flatMap(([id, { ids, meshes }]) => (id.endsWith(FADED) && ids.length ? meshes : []))
   function materialOf(color: THREE.ColorRepresentation, batch: string) {
-    if (isDrawn(style)) return drawnMaterial(color)
-    const look = { color, ...(batch.endsWith(FADED) && { transparent: true, opacity: 0.35 }) }
+    if (isDrawn(style)) return drawnMaterial(color, false, style === 'vex' ? 0.35 : 1) // VEX's booklets have nearly flat colours
+    const look = { color, ...(batch.endsWith(FADED) && { transparent: true, opacity: FADED_OPACITY }) }
     return style === 'realistic'
       ? new THREE.MeshPhysicalMaterial({ ...look, roughness: 0.42, clearcoat: 0.35, clearcoatRoughness: 0.25 })
       : new THREE.MeshStandardMaterial({ ...look, roughness: 0.6 })
@@ -172,34 +188,74 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     redraw()
   }
 
-  const guides = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.4, 0.4, 1, 8), drawnMaterial('#e0127c', true), 0)
-  for (const { geometry } of [guides, dots, marker]) geometry.setAttribute(MARK, new THREE.InstancedBufferAttribute(new Float32Array(2), 2, false, 1e9)) // the same for all
+  const guides = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 24), drawnMaterial('#e0127c', true), 0)
+  guides.geometry.setAttribute(MARK, new THREE.InstancedBufferAttribute(new Float32Array(0), 2))
+  for (const { geometry } of [dots, marker]) geometry.setAttribute(MARK, new THREE.InstancedBufferAttribute(new Float32Array(2), 2, false, 1e9)) // the same for all
   scene.add(guides)
 
-  function showGuides(lines: [Vec3, Vec3][]) {
-    if (guides.instanceMatrix.count < lines.length) {
+  function showGuides(list: Guide[], selected: Set<number>) {
+    if (guides.instanceMatrix.count < list.length) {
       guides.dispose()
-      guides.instanceMatrix = new THREE.InstancedBufferAttribute(new Float32Array(lines.length * 2 * 16), 16)
+      guides.instanceMatrix = new THREE.InstancedBufferAttribute(new Float32Array(list.length * 2 * 16), 16)
+      guides.geometry.setAttribute(MARK, new THREE.InstancedBufferAttribute(new Float32Array(list.length * 2 * 2), 2))
     }
-    lines.forEach(([from, to], i) => {
+    list.forEach(({ ends: [from, to], plugs }, i) => {
+      const thick = plugs ? PLUG_RADIUS : style === 'vex' ? 0.88 : 0.4
       const [a, b] = [new THREE.Vector3(...from), new THREE.Vector3(...to)]
       const along = b.clone().sub(a)
       const length = along.length()
       const turn = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), along.normalize())
-      guides.setMatrixAt(i, new THREE.Matrix4().compose(a.add(b).multiplyScalar(0.5), turn, new THREE.Vector3(1, length, 1)))
+      guides.setMatrixAt(i, new THREE.Matrix4().compose(a.add(b).multiplyScalar(0.5), turn, new THREE.Vector3(thick, length, thick)))
+      const isWanted = plugs?.some((id) => selected.has(id))
+      guides.geometry.getAttribute(MARK).setXY(i, isWanted ? FIRST_PLUG + i : 0, isWanted ? PLUG_MARK : 0)
     })
-    guides.count = lines.length
+    guides.count = list.length
     guides.instanceMatrix.needsUpdate = true
+    guides.geometry.getAttribute(MARK).needsUpdate = true
     guides.computeBoundingSphere()
   }
 
+  /** What is on show. */
+  let last = { parts: [] as PlacedPart[], selected: new Set<number>(), guides: [] as Guide[], faded: new Set<number>() }
+  /** Parts that are faded because they hide the selected ones. */
+  let blocking = new Set<number>()
+
   /**
    * Shows these parts, outlines the selected ones, and marks where a carried part has snapped.
-   * `lines` show where parts go. Only the drawn styles have them. The parts in `faded` can be seen through.
+   * The guides show where parts go. Only the drawn styles have them. The parts in `faded` can be seen through.
    */
-  function show(parts: PlacedPart[], selected: Set<number>, snappedAt: Vec3 | null, lines: [Vec3, Vec3][] = [], faded = new Set<number>()) {
+  function show(parts: PlacedPart[], selected: Set<number>, snappedAt: Vec3 | null, guides: Guide[] = [], faded = new Set<number>()) {
+    last = { parts, selected, guides, faded }
+    place()
+    lookForHidden()
+
+    const corners: number[] = []
+    const point = new THREE.Vector3()
+    for (const p of parts) {
+      const shape = library.get(p.part)
+      if (isDrawn(style) || !shape || !selected.has(p.id)) continue
+      const box = boxOf(shape).expandByScalar(0.4)
+      const [size, center] = [box.getSize(new THREE.Vector3()), box.getCenter(new THREE.Vector3())]
+      const matrix = matrixOf(p)
+      for (let i = 0; i < boxEdges.count; i++) {
+        point.fromBufferAttribute(boxEdges, i).multiply(size).add(center).applyMatrix4(matrix)
+        corners.push(point.x, point.y, point.z)
+      }
+    }
+    outline.geometry.dispose()
+    outline.geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(corners, 3))
+
+    marker.visible = snappedAt !== null
+    if (snappedAt) marker.position.set(...snappedAt)
+    redraw()
+  }
+
+  /** Puts the parts and guides on show where they belong. */
+  function place() {
+    const { parts, selected, guides } = last
+    const faded = new Set([...last.faded, ...blocking].filter((id) => !selected.has(id)))
     hasNew = parts.some((p) => selected.has(p.id))
-    showGuides(isDrawn(style) ? lines : [])
+    showGuides(isDrawn(style) ? guides : [], selected)
     const byShape = Map.groupBy(
       parts.filter((p) => library.has(p.part)),
       (p) => p.part + (faded.has(p.id) ? FADED : ''),
@@ -238,26 +294,6 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
       batches.delete(id)
       library.delete(id)
     }
-
-    const corners: number[] = []
-    const point = new THREE.Vector3()
-    for (const p of parts) {
-      const shape = library.get(p.part)
-      if (isDrawn(style) || !shape || !selected.has(p.id)) continue
-      const box = new THREE.Box3(new THREE.Vector3(...shape.box[0]), new THREE.Vector3(...shape.box[1])).expandByScalar(0.4)
-      const [size, center] = [box.getSize(new THREE.Vector3()), box.getCenter(new THREE.Vector3())]
-      const matrix = matrixOf(p)
-      for (let i = 0; i < boxEdges.count; i++) {
-        point.fromBufferAttribute(boxEdges, i).multiply(size).add(center).applyMatrix4(matrix)
-        corners.push(point.x, point.y, point.z)
-      }
-    }
-    outline.geometry.dispose()
-    outline.geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(corners, 3))
-
-    marker.visible = snappedAt !== null
-    if (snappedAt) marker.position.set(...snappedAt)
-    redraw()
   }
 
   /** The camera as the style shows it. */
@@ -317,8 +353,8 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     const isNear = (hit: THREE.Vector3 | null) => hit !== null && hit.distanceTo(own.origin) <= reach
     for (const [id, { meshes, ids }] of batches) {
       if (isCableShape(id) || id.endsWith(FADED)) continue
-      const { box, positions, indices } = library.get(id)!
-      const bounds = new THREE.Box3(new THREE.Vector3(...box[0]), new THREE.Vector3(...box[1]))
+      const { positions, indices } = library.get(id)!
+      const bounds = boxOf(library.get(id)!)
       for (const [i, part] of ids.entries()) {
         if (ignore.has(part)) continue
         meshes[0].getMatrixAt(i, matrix)
@@ -393,18 +429,93 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   probe.scissorTest = true
   const probeMaterial = drawnMaterial('#ffffff')
 
-  /** Fits the parts on show into the view, from the usual side unless another shows much more of the new ones. */
+  /** Hides everything but parts and guides during `work`. */
+  function withoutRest(work: () => void) {
+    const rest = scene.children.filter((o) => o.visible && !(o instanceof THREE.InstancedMesh) && !(o instanceof THREE.Light))
+    const { background } = scene
+    for (const o of rest) o.visible = false
+    scene.background = null
+    work()
+    scene.background = background
+    for (const o of rest) o.visible = true
+  }
+  /** Shows all parts, or only the selected ones. */
+  function showAll(is: boolean) {
+    for (const { meshes, ids, fresh } of batches.values()) for (const mesh of meshes) mesh.count = is ? ids.length : fresh
+  }
+
+  const findHidden = createHiddenFinder(renderer, scene)
+  /** Finds the parts that hide much of a selected part, or of a hole one goes in. Call `place` afterwards. */
+  function findBlocking(): Set<number> {
+    blocking = new Set()
+    place()
+    if (!hasNew || last.parts.every((p) => last.selected.has(p.id))) return blocking
+    const from = eye().clone()
+    if (isDrawn(style)) Object.assign(from, { near: -FAR_BACK, far: FAR_BACK }).updateProjectionMatrix()
+    // shortcut: of parts that share a mark only one is faded, matters in robots with over 2047 parts
+    const byMark = new Map(last.parts.map((p) => [markOf(p.id), p]))
+    function setAside(marks: Set<number>) {
+      for (const { layers, ids } of batches.values()) {
+        const own = layers[0].geometry.getAttribute(MARK)
+        ids.forEach((id, i) => marks.has(markOf(id)) && own.setY(i, FADED_MARK))
+        own.needsUpdate = true
+      }
+    }
+    const volume = (box: THREE.Box3) => (box.isEmpty() ? 0 : box.getSize(new THREE.Vector3()).toArray().reduce((v, side) => v * side, 1))
+    /** A pin inside a beam is no reason to fade the beam. */
+    function isInside(inner: PlacedPart, outer: PlacedPart) {
+      const [own, around] = [inner, outer].map((p) => boxOf(library.get(p.part)!))
+      own.applyMatrix4(matrixOf(outer).invert().multiply(matrixOf(inner)))
+      return volume(own.clone().intersect(around)) > 0.4 * volume(own)
+    }
+    function mayFade(mark: number, hidden: number) {
+      const [part, behind] = [byMark.get(mark), byMark.get(hidden)]
+      return !!part && !isCableShape(part.part) && !(behind && isInside(behind, part))
+    }
+    let found = new Set<number>()
+    // A shaft goes through many holes in a line. Seeing one of them is enough.
+    const lines: { part: number; along: THREE.Ray }[] = []
+    function groupOf(mark: number) {
+      if (mark < FIRST_PLUG) return mark
+      const { ends, plugs } = last.guides[mark - FIRST_PLUG]
+      const [a, b] = ends.map((end) => new THREE.Vector3(...end))
+      const known = lines.find(({ part, along }) => part === plugs![0] && [a, b].every((end) => along.at(end.clone().sub(along.origin).dot(along.direction), new THREE.Vector3()).distanceTo(end) < 0.5))
+      if (known) return known
+      const line = { part: plugs![0], along: new THREE.Ray(a, b.clone().sub(a).normalize()) }
+      lines.push(line)
+      return line
+    }
+    withoutRest(() => (found = findHidden(from, camera.aspect, showAll, setAside, mayFade, groupOf)))
+    return new Set([...found].map((mark) => byMark.get(mark)!.id))
+  }
+
+  let isSeeThrough = false
+  let search = 0
+  /** Fades what is in the way once the view has been still for a moment. Until then the same parts stay faded. */
+  function lookForHidden() {
+    clearTimeout(search)
+    if (!isSeeThrough || !(hasNew || blocking.size)) return
+    search = window.setTimeout(() => {
+      blocking = findBlocking()
+      place()
+      redraw()
+    }, 120)
+  }
+  function setSeeThrough(is: boolean) {
+    isSeeThrough = is
+    blocking = new Set()
+    place()
+    redraw()
+    lookForHidden()
+  }
+
+  /** Fits the parts on show into the view, from the usual side unless another shows much more of the new ones and of the holes they go in. */
   function fitClearly(parts: PlacedPart[]) {
     let best = { side: SIDES[0].from, score: 0 }
-    const others = scene.children.filter((o) => o.visible && !(o instanceof THREE.InstancedMesh) && !(o instanceof THREE.Light))
-    const { background } = scene
-    for (const o of others) o.visible = false
-    scene.background = null
-    scene.overrideMaterial = probeMaterial
     const corners = cornersOf(parts)
-    /** Scores these sides by how much of the new parts shows with or without the others in front. */
+    /** Scores these sides by how much of the new parts and plugged holes shows with or without the others in front. */
     function scores(sides: typeof SIDES, hasOthers: boolean): number[] {
-      for (const { meshes, ids, fresh } of batches.values()) for (const mesh of meshes) mesh.count = hasOthers ? ids.length : fresh
+      showAll(hasOthers)
       sides.forEach(({ from }, i) => {
         fitCorners(corners, from)
         for (const area of [probe.viewport, probe.scissor]) area.set(i * SMALL.width, 0, SMALL.width, SMALL.height)
@@ -416,37 +527,67 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
       const pixels = new Uint8Array(width * SMALL.height * 4)
       renderer.readRenderTargetPixels(probe, 0, 0, width, SMALL.height, pixels)
       const seen = sides.map(() => 0)
-      for (let i = 0; i < width * SMALL.height; i++) if (pixels[i * 4 + 3] > 127) seen[Math.floor((i % width) / SMALL.width)]++ // this material marks new parts in alpha
+      for (let i = 0; i < width * SMALL.height; i++) {
+        const mark = pixels[i * 4 + 3] / 255 // where this material puts it
+        if (mark > 0.3) seen[Math.floor((i % width) / SMALL.width)] += mark > 0.5 ? 1 : PLUG_WORTH // faded parts have less
+      }
       return seen.map((count, i) => count * sides[i].weight)
     }
     // The others can only hide more, so drawing them is a waste when a side can't win even without them.
-    const most = hasNew ? scores(SIDES, false) : []
-    most.forEach((score, i) => {
-      if (score <= best.score) return
-      const [seen] = scores([SIDES[i]], true)
-      if (seen > best.score) best = { side: SIDES[i].from, score: seen }
-    })
-    for (const { meshes, ids } of batches.values()) for (const mesh of meshes) mesh.count = ids.length
-    renderer.setRenderTarget(null)
-    scene.overrideMaterial = null
-    scene.background = background
-    for (const o of others) o.visible = true
+    if (hasNew)
+      withoutRest(() => {
+        scene.overrideMaterial = probeMaterial
+        scores(SIDES, false).forEach((most, i) => {
+          if (most <= best.score) return
+          const [seen] = scores([SIDES[i]], true)
+          if (seen > best.score) best = { side: SIDES[i].from, score: seen }
+        })
+        showAll(true)
+        renderer.setRenderTarget(null)
+        scene.overrideMaterial = null
+      })
     fitCorners(corners, best.side)
   }
 
-  /** Draws a step for the manual, always in the light theme. The canvas must be off screen: it gets its own size back when it is next shown. */
-  function picture(parts: PlacedPart[], fresh: Set<number>, from: Camera | undefined, width: number, height: number): Promise<Blob> {
+  /**
+   * Draws a step for the manual, always in the light theme. The canvas must be off screen: it gets its own size back when it is next shown.
+   * `from` is the camera, or only the side to look from. The guides show where parts go. Also tells whether anything hides the new parts, faded or not.
+   */
+  async function picture(parts: PlacedPart[], fresh: Set<number>, from: Camera | Vec3 | undefined, width: number, height: number, { guides = [] as Guide[], fades = isSeeThrough, isCover = false } = {}): Promise<{ drawing: Blob; isBlocked: boolean }> {
+    blocking = new Set()
     renderer.setPixelRatio(2) // so lines and outlines are as thick for their picture as on screen
     renderer.setSize(width / 2, height / 2, false)
     camera.aspect = width / height
     camera.updateProjectionMatrix()
-    show(parts, fresh, null)
-    if (from) setCamera(from)
+    show(parts, fresh, null, guides)
+    if (Array.isArray(from)) fitCorners(cornersOf(parts), new THREE.Vector3(...from))
+    else if (from) setCamera(from)
     else fitClearly(parts)
+    const hidden = findBlocking()
+    if (fades) blocking = hidden
+    place()
     paintAround(false)
-    drawNow()
+    if (isCover) draw(scene, camera, controls.target, 'cover', hasNew, [])
+    else drawNow()
     paintAround(isDark)
-    return new Promise((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('The picture could not be drawn.'))), 'image/jpeg', 0.92))
+    blocking = new Set()
+    clearTimeout(search)
+    const drawing = await new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('The picture could not be drawn.'))), 'image/jpeg', 0.92))
+    return { drawing, isBlocked: hidden.size > 0 }
+  }
+
+  /** Draws one part, as large as it is or as large as fits. All sizes are in millimetres. */
+  async function partPicture({ part, color }: PlacedPart, widest: number, highest: number, dotsPerMm: number) {
+    const placed: PlacedPart = { id: 1, part, position: [0, 0, 0], rotation: [0, 0, 0, 1], ...(color && { color }) }
+    const corners = cornersOf([placed])
+    const center = new THREE.Box3().setFromPoints(corners).getCenter(new THREE.Vector3())
+    const toCamera = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().lookAt(PART_SIDE, new THREE.Vector3(), camera.up)).invert()
+    const reach = corners.map((corner) => corner.sub(center).applyQuaternion(toCamera))
+    const [width, height] = (['x', 'y'] as const).map((axis) => 2 * Math.max(...reach.map((r) => r[axis])) + 1) // room for the outline
+    const scale = Math.min(1, widest / width, highest / height)
+    const away = PART_SIDE.clone().setLength(height / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)))
+    const from = { position: center.clone().add(away).toArray(), target: center.toArray(), aspect: width / height }
+    return { width: width * scale, height: height * scale, drawing: (await picture([placed], new Set(), from, width * scale * dotsPerMm, height * scale * dotsPerMm)).drawing }
   }
 
   let isDark = false
@@ -504,7 +645,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     redraw()
   }
 
-  return { show, showPorts, setStyle, setDark, pick, onLevel, onLine, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, picture, showFloor, controls }
+  return { show, showPorts, setStyle, setSeeThrough, isSeeThrough: () => isSeeThrough, blocking: () => blocking, setDark, pick, onLevel, onLine, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, getStyle: () => style, picture, partPicture, showFloor, controls }
 }
 
 /** Draws a small picture of each part for the palette. */
@@ -519,7 +660,7 @@ export function drawThumbnails(parts: Part[]): Map<string, string> {
     for (const { geometry, color } of layers) scene.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, roughness: 0.6 })))
     const { center, radius } = new THREE.Box3(new THREE.Vector3(...part.box[0]), new THREE.Vector3(...part.box[1])).getBoundingSphere(new THREE.Sphere())
     const camera = new THREE.OrthographicCamera(-radius, radius, radius, -radius, 0, radius * 4)
-    camera.position.copy(center).add(new THREE.Vector3(1, 1.1, 1.6).setLength(radius * 2))
+    camera.position.copy(center).add(PART_SIDE.clone().setLength(radius * 2))
     camera.lookAt(center)
     renderer.render(scene, camera)
     pictures.set(part.id, renderer.domElement.toDataURL())

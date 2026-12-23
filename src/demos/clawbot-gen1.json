@@ -1,6 +1,7 @@
 {
   "version": 1,
   "kit": "vexiq",
+  "name": "Clawbot (1st generation)",
   "parts": [
     {"id":1,"part":"228-2500-026","position":[0,31.831,53.975],"rotation":[0,0,0,1],"color":"#9a9da1"},
     {"id":2,"part":"228-2560","position":[-47.625,31.831,50.674],"rotation":[0,0.707106781,0.707106781,0]},

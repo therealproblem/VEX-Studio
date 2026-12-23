@@ -9,6 +9,10 @@ import { add, cross, dot, length, times, type Vec3 } from './vec.ts'
 const GAP = 3
 /** How much further to move whole sections apart if parts between them don't fit. Millimetres. */
 const SPREADS = [0, 20, 40, 80]
+/** How much further to pull a single step's parts off, compared to the size of what they come off, so that it shows. */
+const PULL = 0.15
+/** From the middle of a layer to just outside a beam's surface, so that a plug shows at both ends of the hole. Millimetres. */
+const PLUG = 3.1
 const AXES: Vec3[] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
 
 /** What moves each part, and during which step: its own way out, and that of the part it hangs on. */
@@ -19,14 +23,23 @@ type Box = [number, number][]
 const total = (list: { by: Vec3 }[]) => list.reduce<Vec3>((sum, m) => add(sum, m.by), [0, 0, 0])
 const touches = (a: Box, b: Box, gap: number) => a.every(([low, high], k) => low < b[k][1] + gap && high > b[k][0] - gap)
 
-/** Works out where every part goes when the model is split apart, so that they all end up clear of each other. */
-export function planSplit({ steps, partsOff, piecesOff }: Plan, parts: PlacedPart[], library: Map<string, Part>): Moves {
+/** Gives a function that moves parts out: those of every step, or only what step `only` adds to what stands there by then. */
+function splitter({ steps, partsOff, piecesOff }: Plan, parts: PlacedPart[], library: Map<string, Part>) {
   const byId = new Map(parts.map((p) => [p.id, p]))
   const joints = findJoints(parts, library)
   const jointsOf = new Map(parts.map((p) => [p.id, [] as number[]]))
   joints.forEach(({ male, female }, i) => [male, female].forEach(([id]) => jointsOf.get(id)!.push(i)))
 
-  function layOut(spread: number): { moves: Moves; fits: boolean } {
+  const homes = new Map<number, Box>()
+  /** Where a part is when built. */
+  function homeOf(id: number) {
+    const placed = byId.get(id)!
+    const box = homes.get(id) ?? AXES.map((axis) => spanAlong(placed, library.get(placed.part)!, axis))
+    homes.set(id, box)
+    return box
+  }
+
+  return (spread: number, only?: number): { moves: Moves; fits: () => boolean } => {
     const moves: Moves = new Map()
     const span = (id: number, dir: Vec3) => {
       const moved = dot(total(moves.get(id)!), dir)
@@ -35,7 +48,8 @@ export function planSplit({ steps, partsOff, piecesOff }: Plan, parts: PlacedPar
     /** Where each part has got to so far. */
     const boxes = new Map<number, Box>()
     const boxOf = (id: number) => {
-      const box = boxes.get(id) ?? AXES.map((axis) => span(id, axis))
+      const by = total(moves.get(id)!)
+      const box = boxes.get(id) ?? homeOf(id).map(([low, high], k) => [low + by[k], high + by[k]] as [number, number])
       boxes.set(id, box)
       return box
     }
@@ -46,14 +60,16 @@ export function planSplit({ steps, partsOff, piecesOff }: Plan, parts: PlacedPar
       const holders = near.flatMap(({ male: [a], female: [b] }) =>
         group.includes(a) && placed.has(b) ? [b] : group.includes(b) && placed.has(a) ? [a] : [],
       )
+      const others = [...placed].map(boxOf)
+      const size = others.length && Math.max(...AXES.map((_, k) => Math.max(...others.map((box) => box[k][1])) - Math.min(...others.map((box) => box[k][0]))))
+      const isPull = only !== undefined && !(holders.length && moves.get(holders[0])!.length)
       // It goes wherever the part it hangs on goes.
       if (holders.length) for (const id of group) moves.get(id)!.push(...moves.get(holders[0])!)
       for (const id of group) boxes.delete(id)
       // Then out along its own way: clear of what holds it, and past anything already standing there.
       const back = Math.min(...group.map((id) => span(id, dir)[0]))
       const holdsMore = near.some((j) => ![j.male[0], j.female[0]].every((n) => group.includes(n) || placed.has(n)))
-      let distance = Math.max(off.travel, ...holders.map((h) => span(h, dir)[1] - back + CLEARANCE)) + (holdsMore && off.room === Infinity ? spread : 0)
-      const others = [...placed].map(boxOf)
+      let distance = Math.max(off.travel, ...holders.map((h) => span(h, dir)[1] - back + CLEARANCE)) + (isPull ? size * PULL : holdsMore && off.room === Infinity ? spread : 0)
       const own = group.map(boxOf)
       const movedOut = () => own.map((box) => box.map(([low, high], k) => [low + dir[k] * distance, high + dir[k] * distance]) as Box)
       let moved = movedOut()
@@ -71,34 +87,45 @@ export function planSplit({ steps, partsOff, piecesOff }: Plan, parts: PlacedPar
     }
 
     const built = new Map<number, Set<number>>()
-    steps.forEach((step, i) => {
+    steps.slice(0, only === undefined ? undefined : only + 1).forEach((step, i) => {
+      const comesOff = only === undefined || i === only
       const placed = built.get(step.piece) ?? new Set()
       built.set(step.piece, placed)
       if (step.joins !== undefined) {
         const group = [...built.get(step.joins)!]
         const off = piecesOff.get(step.joins)
-        if (off) moveOut(group, off, i, placed)
+        if (off && comesOff) moveOut(group, off, i, placed)
         for (const id of group) placed.add(id)
       }
       for (const id of step.parts) {
         const off = partsOff.get(id)
         moves.set(id, [])
-        if (off) moveOut([id], off, i, placed)
+        if (off && comesOff) moveOut([id], off, i, placed)
         placed.add(id)
       }
     })
-    const all = [...moves.keys()].map(boxOf)
-    return { moves, fits: !all.some((a, i) => all.some((b, k) => k > i && touches(a, b, 0))) }
+    const all = () => [...moves.keys()].map(boxOf)
+    return { moves, fits: () => !all().some((a, i, boxes) => boxes.some((b, k) => k > i && touches(a, b, 0))) }
   }
+}
 
+/** Works out where every part goes when the model is split apart, so that they all end up clear of each other. */
+export function planSplit(plan: Plan, parts: PlacedPart[], library: Map<string, Part>): Moves {
+  const layOut = splitter(plan, parts, library)
   let moves: Moves = new Map()
   for (const spread of SPREADS) {
     const layout = layOut(spread)
     moves = layout.moves
-    if (layout.fits) break
+    if (layout.fits()) break
   }
 
   return moves
+}
+
+/** For each step, how to pull just its new parts off what they go on. */
+export function planPulls(plan: Plan, parts: PlacedPart[], library: Map<string, Part>): Moves[] {
+  const layOut = splitter(plan, parts, library)
+  return plan.steps.map((_, i) => layOut(0, i).moves)
 }
 
 /**
@@ -122,9 +149,16 @@ export function movedBy(moves: Moves, ids: Iterable<number>, last: number, amoun
   )
 }
 
-/** Lines between joints that have been pulled apart, from one half to the other. `parts` are where they are when built. */
-export function guideLines(joints: Joint[], parts: Map<number, PlacedPart>, moved: Map<number, Vec3>, library: Map<string, Part>): [Vec3, Vec3][] {
-  return joints.flatMap(({ male, female }): [Vec3, Vec3][] => {
+/** Something round that shows where a part goes: a line to its hole, or a plug that fills the hole so it can be told from its neighbours. */
+export interface Guide {
+  ends: [Vec3, Vec3]
+  /** Only plugs have this: the part that goes in the hole, and the part with the hole. */
+  plugs?: [number, number]
+}
+
+/** Guides for joints that have been pulled apart, from one half to the other. `parts` are where they are when built. */
+export function guidesFor(joints: Joint[], parts: Map<number, PlacedPart>, moved: Map<number, Vec3>, library: Map<string, Part>): Guide[] {
+  return joints.flatMap(({ male, female }): Guide[] => {
     const [from, to] = [moved.get(male[0]), moved.get(female[0])]
     if (!from || !to) return []
     const placed = parts.get(male[0])!
@@ -132,6 +166,12 @@ export function guideLines(joints: Joint[], parts: Map<number, PlacedPart>, move
     const gap = add(to, from, -1)
     // A part held in two places may have moved sideways from one of them. A slanted line would only confuse.
     if (length(gap) < 1 || length(cross(gap, dir)) > 0.1) return []
-    return [[add(at, from), add(at, to)]]
+    const line: Guide = { ends: [add(at, from), add(at, to)] }
+    const holder = parts.get(female[0])!
+    const hole = inWorld(library.get(holder.part)!.connectors[female[1]], holder)
+    if (hole.kind === 'tire') return [line]
+    const middle = add(hole.at, to)
+    const reach = hole.thin ? 0.4 : PLUG
+    return [line, { ends: [add(middle, hole.dir, hole.through || hole.thin ? -reach : 0), add(middle, hole.dir, reach)], plugs: [male[0], female[0]] }]
   })
 }

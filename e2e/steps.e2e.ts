@@ -102,11 +102,11 @@ test('the style applies to building, the steps and the manual', async ({ page },
   await rows(page).nth(9).click()
   await slide(page, 120)
   const seen = new Set<string>()
-  for (const style of ['standard', 'instructions', 'realistic', 'blueprint']) {
+  for (const style of ['standard', 'instructions', 'vex', 'realistic', 'blueprint']) {
     await pick(style)
     seen.add((await view.screenshot({ path: info.outputPath(`${style}.png`) })).toString('base64'))
   }
-  expect(seen.size).toBe(4)
+  expect(seen.size).toBe(5)
 
   // The manual is drawn again when the style changes, even while it is still being drawn.
   await button(page, 'Manual').click()
