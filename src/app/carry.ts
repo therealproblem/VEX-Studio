@@ -2,8 +2,8 @@ import type { Connector } from '../core/connectors.ts'
 import type { Part } from '../core/part.ts'
 import type { PlacedPart, Pose } from '../core/project.ts'
 import { HALF_PITCH } from '../core/shape.ts'
-import { canJoin, findJoints, follow, inWorld, join, rowEnds } from '../core/snap.ts'
-import { add, compose, distance, dot, inverse, rotate, times, turn, type Quat, type Vec3 } from '../core/vec.ts'
+import { canJoin, findJoints, follow, inLine, inWorld, join, joinedTo, rowEnds, turnToMeet, type Joint } from '../core/snap.ts'
+import { add, compose, distance, dot, inverse, rotate, tidy, times, turn, type Quat, type Vec3 } from '../core/vec.ts'
 import type { View } from './view.ts'
 
 /** Pixels between the pointer and a snap point. */
@@ -14,6 +14,8 @@ export const HIDDEN_SNAP_DISTANCE = 10
 const SIGHT_CHECKS = 5
 /** Parts one drag can lay in a row. Towards the horizon, a few pixels are metres. */
 const LONGEST_ROW = 200
+
+type Target = Connector & { on: number }
 
 /** Parts being held by the pointer. One of them leads: it does the snapping and the rest follow. */
 export interface Carry {
@@ -32,8 +34,13 @@ export interface Carry {
   grip: number
   /** The lead's snap points that aren't already joined to another held part. */
   own: Connector[]
-  /** Free snap points on the rest of the model that the lead fits. */
-  targets: Connector[]
+  /** Free snap points on the rest of the model that the lead fits, and the part each is on. */
+  targets: Target[]
+  /** The rest of the model, and what is joined in it. */
+  rest: PlacedPart[]
+  joints: Joint[]
+  /** Parts of the rest that turn to meet the lead where it is now, already turned. */
+  turned: PlacedPart[]
   pose: Pose
   snappedAt: Vec3 | null
   /** How far the lead leans in at the sprocket gap it is snapped to. 0 anywhere else. */
@@ -49,13 +56,14 @@ export function startCarry(
   library: Map<string, Part>,
 ): Carry {
   const held = new Set(parts.map((p) => p.id))
-  const free = (among: PlacedPart[]) => {
-    const used = new Set(findJoints(among, library).flatMap((j) => [j.male.join(), j.female.join()]))
+  const free = (joints: Joint[]) => {
+    const used = new Set(joints.flatMap((j) => [j.male.join(), j.female.join()]))
     return (p: PlacedPart) => (library.get(p.part)?.connectors ?? []).filter((_, i) => !used.has([p.id, i].join()))
   }
   const rest = model.filter((p) => !held.has(p.id))
-  const freeInModel = free(rest)
-  const own = free(parts)(lead)
+  const joints = findJoints(rest, library)
+  const freeInModel = free(joints)
+  const own = free(findJoints(parts, library))(lead)
   return {
     kind,
     parts,
@@ -67,7 +75,10 @@ export function startCarry(
     flip: false,
     grip: 0,
     own,
-    targets: rest.flatMap((p) => freeInModel(p).filter((c) => own.some((o) => canJoin(o, c))).map((c) => inWorld(c, p))),
+    targets: rest.flatMap((p) => freeInModel(p).filter((c) => own.some((o) => canJoin(o, c))).map((c) => ({ ...inWorld(c, p), on: p.id }))),
+    rest,
+    joints,
+    turned: [],
     pose: lead,
     snappedAt: null,
     lean: 0,
@@ -82,11 +93,23 @@ function fitting(carry: Carry, target: Connector): Connector[] {
   return carry.own.filter((c) => canJoin(c, target)).sort((a, b) => guess(a) - guess(b))
 }
 
+/**
+ * The piece `target` is on, if it may turn to meet the held parts. Only a dragged part stands how the user wants it: a
+ * new one turns itself. So does whatever is dragged to a bigger piece. Pins don't count, so a loose one always turns.
+ */
+function turnable(carry: Carry, target: Target, library: Map<string, Part>): PlacedPart[] {
+  if (carry.kind !== 'move') return []
+  const ids = joinedTo([target.on], carry.joints)
+  const piece = carry.rest.filter((p) => ids.has(p.id))
+  const size = (parts: PlacedPart[]) => parts.filter((p) => library.get(p.part)?.connectors.some((c) => c.kind !== 'pin')).length
+  return size(piece) <= size(carry.parts) ? piece : []
+}
+
 /** How far inside its own part the middle of a snap point can be, in mm. */
 const INSIDE = { hole: 0.6, socket: 0.6, pin: 2.6, shaft: 2.6, rim: 25, tire: 25 }
 
 /** The free snap point the user is pointing at, if any. */
-function findTarget(carry: Carry, view: View, x: number, y: number): Connector | undefined {
+function findTarget(carry: Carry, view: View, x: number, y: number): Target | undefined {
   const near = carry.targets.flatMap((target) => {
     let spot = target.at
     if (target.kind === 'hole' || target.kind === 'socket') {
@@ -110,12 +133,20 @@ function findTarget(carry: Carry, view: View, x: number, y: number): Connector |
 /** Works out where the held parts go for a pointer position on the canvas. */
 export function aimCarry(carry: Carry, view: View, library: Map<string, Part>, x: number, y: number) {
   const target = findTarget(carry, view, x, y)
+  carry.turned = []
   if (target) {
+    const held: Pose = { position: [0, 0, 0], rotation: carry.rotation }
+    const isStraight = (c: Connector) => inLine(inWorld(c, held), target)
+    const piece = turnable(carry, target, library)
     const fits = fitting(carry, target)
+    if (piece.length) fits.sort((a, b) => Number(isStraight(b)) - Number(isStraight(a))) // first those that need no turning
     const grip = fits[((carry.grip % fits.length) + fits.length) % fits.length]
     carry.lean = target.lean || grip.lean || 0
     const options = { view: view.lookFrom(target.at), flip: carry.flip, spin: carry.lean ? carry.gapSpin : carry.spin }
-    carry.pose = join(grip, { position: [0, 0, 0], rotation: carry.rotation }, target, options)
+    if (piece.length && !isStraight(grip)) {
+      carry.pose = { ...held, position: tidy(add(target.at, rotate(held.rotation, grip.at), -1)) }
+      carry.turned = turnToMeet(piece, target, inWorld(grip, carry.pose), options)
+    } else carry.pose = join(grip, held, target, options)
     carry.snappedAt = target.at
     return
   }

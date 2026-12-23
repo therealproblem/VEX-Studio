@@ -10,6 +10,8 @@ export const isDrawn = (style: Style): style is DrawnStyle => style in LOOKS
 
 /** Instance attribute: a number from 1 that tells parts apart, and 1 if the part is new in this step. */
 export const MARK = 'mark'
+/** Stands in place of that 1 on faded parts. Under a half, so they don't count as new. */
+export const FADED_MARK = 0.25
 /** Half floats count exactly up to 2048. Parts that share a number only lose the line between them. */
 export const markOf = (id: number) => (id % 2047) + 1
 const GUIDE = 2048
@@ -107,6 +109,7 @@ const pageFragment = /* glsl */ `
         if (near > 0.5) color = vec3(0.86, 0.05, 0.48);
       }
     }
+    if (own.a == ${FADED_MARK}) color = mix(color, look == BLUEPRINT ? vec3(0.07, 0.22, 0.45) : vec3(1.0), 0.65);
     result = vec4(color, 1.0);
   }`
 
