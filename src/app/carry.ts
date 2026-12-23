@@ -3,7 +3,7 @@ import type { Part } from '../core/part.ts'
 import type { PlacedPart, Pose } from '../core/project.ts'
 import { HALF_PITCH } from '../core/shape.ts'
 import { canJoin, findJoints, follow, inLine, inWorld, join, joinedTo, rowEnds, turnToMeet, type Joint } from '../core/snap.ts'
-import { add, compose, distance, dot, inverse, rotate, tidy, times, turn, type Quat, type Vec3 } from '../core/vec.ts'
+import { add, compose, distance, dot, inverse, mean, rotate, tidy, times, turn, type Quat, type Vec3 } from '../core/vec.ts'
 import type { View } from './view.ts'
 
 /** Pixels between the pointer and a snap point. */
@@ -159,18 +159,33 @@ export function aimCarry(carry: Carry, view: View, library: Map<string, Part>, x
   carry.lean = 0
   const shape = library.get(carry.lead.part)!
   const level = carry.kind === 'new' ? 0 : (carry.grabbed ?? carry.lead.position)[1]
-  const at = view.onLevel(x, y, level)
-  if (!at) return
+  const onLevel = view.onLevel(x, y, level)
+  const front = inFront(carry, view, shape, onLevel, x, y)
+  const at = front ?? onLevel
   const snap = (v: number) => Math.round(v / HALF_PITCH) * HALF_PITCH
+  const rise = (height: number) => Math.max(0, snap(height)) // never sinks into the floor
   if (carry.grabbed) {
     const moved = add(at, carry.grabbed, -1)
-    carry.pose = { rotation: carry.rotation, position: add(carry.lead.position, [snap(moved[0]), 0, snap(moved[2])]) }
+    carry.pose = { rotation: carry.rotation, position: add(carry.lead.position, [snap(moved[0]), rise(moved[1]), snap(moved[2])]) }
     return
   }
   // Put a snap point on the grid, not the part's own origin, so separate parts on the floor line up.
   const grip = rotate(carry.rotation, carry.own[0]?.at ?? [0, 0, 0])
   const height = carry.kind === 'new' ? -lowest(shape, carry.rotation) : carry.lead.position[1]
-  carry.pose = { rotation: carry.rotation, position: [snap(at[0]) - grip[0], height, snap(at[2]) - grip[2]] }
+  // On its level the snap point is at the pointer, in front of other parts the middle of the part.
+  const middle = rotate(carry.rotation, mean(shape.box))
+  const off = front ? add(grip, middle, -1) : ([0, 0, 0] as Vec3)
+  const up = front ? rise(at[1] - middle[1] - height) : 0
+  carry.pose = { rotation: carry.rotation, position: [snap(at[0] + off[0]) - grip[0], height + up, snap(at[2] + off[2]) - grip[2]] }
+}
+
+/** Where to hold the lead so that the part under the pointer doesn't hide it. Nothing if `behind`, where it would be otherwise, is in plain sight. */
+function inFront(carry: Carry, view: View, shape: Part, behind: Vec3, x: number, y: number): Vec3 | undefined {
+  const met = view.meet(x, y, carry.rest)
+  if (!met) return
+  const sight = view.lookFrom(met)
+  if (dot(add(behind, met, -1), sight) <= 0) return
+  return add(met, sight, -Math.min(distance(...shape.box), view.project(met).depth) / 2) // never past the camera
 }
 
 /**

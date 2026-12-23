@@ -257,6 +257,7 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
     const goOn = () => {
       if (mine !== run) throw STOPPED
     }
+    goOn() // planning takes a while, and by now the view may be needed elsewhere
     const isFaded = (i: number) => steps[i].seeThrough ?? view.isSeeThrough()
     /** The steps with new parts that are hidden. */
     const blocked = new Set<number>()

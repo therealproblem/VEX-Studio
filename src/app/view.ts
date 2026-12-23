@@ -314,14 +314,35 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     return { id: batches.get(hit.object.userData.part)!.ids[hit.instanceId!], at: hit.point.toArray() }
   }
 
-  /** Where the pointer meets the level plane at `height`, or null if it points at the sky or far away. */
-  function onLevel(x: number, y: number, height: number): Vec3 | null {
+  /** Where the pointer first meets one of these parts. It goes by the box around each, so pointing at a hole counts too. */
+  function meet(x: number, y: number, parts: PlacedPart[]): Vec3 | null {
+    aim(x, y)
+    const own = new THREE.Ray()
+    const spot = new THREE.Vector3()
+    let reach = Infinity
+    for (const p of parts) {
+      const shape = library.get(p.part)
+      if (!shape) continue
+      const bounds = boxOf(shape)
+      own.copy(raycaster.ray).applyMatrix4(matrixOf(p).invert())
+      if (!bounds.containsPoint(own.origin) && own.intersectBox(bounds, spot)) reach = Math.min(reach, spot.distanceTo(own.origin))
+    }
+    return reach < Infinity ? raycaster.ray.at(reach, spot).toArray() : null
+  }
+
+  /**
+   * Where the pointer meets the level plane at `height`. Towards the horizon that is very far off, and with the camera
+   * about level with the plane it can be right at the camera, so it stops where parts can still be seen.
+   */
+  function onLevel(x: number, y: number, height: number): Vec3 {
     aim(x, y)
     const { origin, direction } = raycaster.ray
+    const start = isDrawn(style) ? FAR_BACK : 0
+    const away = camera.position.distanceTo(controls.target)
+    const far = Math.max(1000, 3 * away) // zoomed out, everything is far
     const reach = (height - origin.y) / direction.y
-    const limit = Math.max(3000, 3 * camera.position.distanceTo(controls.target)) // zoomed out, everything is far
-    const fromCamera = isDrawn(style) ? Math.abs(reach - FAR_BACK) : reach
-    return reach > 0 && fromCamera < limit ? raycaster.ray.at(reach, new THREE.Vector3()).toArray() : null
+    const at = raycaster.ray.at(start + (reach > 0 ? THREE.MathUtils.clamp(reach - start, away / 4, far) : far), new THREE.Vector3())
+    return [at.x, height, at.z]
   }
 
   /** The point from `from` to `to` that is closest to what the pointer is over. */
@@ -338,6 +359,40 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     const depth = point.distanceTo(camera.position)
     point.project(eye())
     return { x: ((point.x + 1) / 2) * canvas.clientWidth, y: ((1 - point.y) / 2) * canvas.clientHeight, depth, visible: isDrawn(style) || point.z < 1 }
+  }
+
+  /** Points on the parts in view, spread over the canvas. */
+  function spotsInView(): Vec3[] {
+    const { clientWidth, clientHeight } = canvas
+    if (!clientWidth || !clientHeight) return []
+    const isIn = isInView()
+    const across = [0.1, 0.3, 0.5, 0.7, 0.9]
+    const spots = across.flatMap((x) => across.flatMap((y) => pick(x * clientWidth, y * clientHeight) ?? [])).map(({ at }) => at)
+    return spots.length ? spots : cornersOf(last.parts).map((corner) => corner.toArray()).filter(isIn) // small parts slip through
+  }
+
+  function isInView() {
+    camera.updateMatrixWorld() // it may have moved since the last frame
+    return (at: Vec3) => {
+      const { x, y, visible } = project(at)
+      return visible && x >= 0 && x <= canvas.clientWidth && y >= 0 && y <= canvas.clientHeight
+    }
+  }
+
+  /**
+   * Call this after changing the style, with the spots that were in view before. The drawn styles have no perspective, so
+   * parts far from the point the camera turns around can end up outside the view or behind the camera. If most did, that
+   * point moves to them, along the line the camera looks.
+   */
+  function keepInView(spots: Vec3[]) {
+    if (!spots.length || spots.filter(isInView()).length >= spots.length / 2) return
+    const forward = camera.getWorldDirection(new THREE.Vector3())
+    const depths = spots.map((at) => new THREE.Vector3(...at).sub(camera.position).dot(forward)).sort((a, b) => a - b)
+    const away = camera.position.distanceTo(controls.target)
+    controls.target.copy(camera.position).addScaledVector(forward, depths[depths.length >> 1])
+    if (!isDrawn(style)) camera.position.copy(controls.target).addScaledVector(forward, -away)
+    controls.update()
+    redraw()
   }
 
   /** Whether nothing but cables, faded parts and the parts in `ignore` hides a point. `slack` is how far inside its own part it may be, in mm. */
@@ -645,7 +700,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     redraw()
   }
 
-  return { show, showPorts, setStyle, setSeeThrough, isSeeThrough: () => isSeeThrough, blocking: () => blocking, setDark, pick, onLevel, onLine, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, getStyle: () => style, picture, partPicture, showFloor, controls }
+  return { show, showPorts, setStyle, spotsInView, keepInView, setSeeThrough, isSeeThrough: () => isSeeThrough, blocking: () => blocking, setDark, pick, meet, onLevel, onLine, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, getStyle: () => style, picture, partPicture, showFloor, controls }
 }
 
 /** Draws a small picture of each part for the palette. */

@@ -62,7 +62,7 @@ const showName = nameBox(get('build-name'), () => history.present.name ?? '', (n
 })
 let mode: 'build' | 'steps' | 'manual' | 'gravity' = 'build'
 /** Where the camera stood when building was last left. */
-let buildView: Camera | null = null
+let buildView: (Camera & { spots: Vec3[] }) | null = null
 let history: History = { past: [], present: EMPTY, future: [] }
 let selected = new Set<number>()
 let carry: Carry | null = null
@@ -533,7 +533,7 @@ function setMode(next: typeof mode) {
   selected = new Set()
   drop(false)
   sayNothing()
-  if (mode === 'build') buildView = view.getCamera()
+  if (mode === 'build') buildView = { ...view.getCamera(), spots: view.spotsInView() }
   if (mode === 'steps') steps.close()
   if (mode === 'manual') manual.close()
   fall?.stop()
@@ -546,7 +546,10 @@ function setMode(next: typeof mode) {
   paintView()
   if (mode === 'steps') steps.open(history.present)
   if (mode === 'manual') manual.open(history.present)
-  if (mode === 'build' || mode === 'gravity') view.setCamera(buildView!)
+  if (mode === 'build' || mode === 'gravity') {
+    view.setCamera(buildView!)
+    view.keepInView(buildView!.spots) // the style may have changed meanwhile
+  }
   if (mode === 'gravity') void letGo()
   render()
 }
@@ -792,11 +795,13 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
 for (const [id, action] of Object.entries(onClick)) button(id).addEventListener('click', action)
 file.addEventListener('change', openFile)
 stylePicker.addEventListener('change', () => {
+  const spots = view.spotsInView()
   view.setStyle(stylePicker.value as Style)
   manual.forget()
   if (mode === 'steps') steps.render()
   if (mode === 'manual') manual.open(history.present)
   render()
+  view.keepInView(spots)
   localStorage.setItem(STYLE_STORE, stylePicker.value)
 })
 lengthPicker.addEventListener('change', () => {

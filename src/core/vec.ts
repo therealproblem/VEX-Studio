@@ -45,10 +45,11 @@ export const turn = (axis: Vec3, radians: number): Quat => [...times(axis, Math.
 
 /** Smallest rotation that takes direction `from` to direction `to`. */
 export function turnBetween(from: Vec3, to: Vec3): Quat {
-  const cosine = dot(from, to)
-  if (cosine > 1 - 1e-9) return NO_TURN
-  if (cosine < -1 + 1e-9) return turn(anySide(from), Math.PI)
-  return turn(unit(cross(from, to)), Math.acos(cosine))
+  const [axis, cosine] = [cross(from, to), dot(from, to)]
+  const sine = length(axis)
+  // Not told by the cosine: a rounded quarter turn leaves directions a little short, so it never quite gets to 1.
+  if (sine < 1e-5) return cosine > 0 ? NO_TURN : turn(anySide(from), Math.PI)
+  return turn(times(axis, 1 / sine), Math.atan2(sine, cosine))
 }
 
 /** Rounds to a millionth of a millimetre, so repeated moves don't build up stray digits. */

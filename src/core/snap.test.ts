@@ -36,6 +36,17 @@ test('a pin turns itself to fit a hole, and goes in from the camera side', () =>
   }
 })
 
+test('parts join whichever way each has been turned', () => {
+  const quarters = [0, 1, 2, 3].map((i) => (i * Math.PI) / 2)
+  const turns = quarters.flatMap((a) => quarters.flatMap((b) => quarters.map((c) => compose(turn([0, 0, 1], a), compose(turn([0, 1, 0], b), turn([1, 0, 0], c))))))
+  for (const rotation of turns)
+    for (const flip of [false, true]) {
+      const target = inWorld(own('beam', 1), { position: [50, 20, 3], rotation })
+      expectJoined(inWorld(own('pin', 1), join(own('pin', 1), HOME, target, { ...plain, flip })), target)
+      expectJoined(inWorld(own('beam', 0), join(own('beam', 0), { position: [0, 0, 0], rotation }, own('pin', 1), { ...plain, flip })), own('pin', 1))
+    }
+})
+
 test('beams stacked with a pin are 6.35 mm apart', () => {
   const pinPose = join(own('pin', 0), HOME, own('beam', 0), plain)
   const free = inWorld(own('pin', 1), pinPose)
