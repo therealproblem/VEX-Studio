@@ -5,6 +5,8 @@ export const CHINESE = {
   Build: '搭建',
   Steps: '步骤',
   Manual: '搭建说明',
+  Gravity: '重力',
+  'Gravity (G)': '重力 (G)',
   'Show all': '显示全部',
   'Show all (F)': '显示全部 (F)',
   Project: '项目',
@@ -107,6 +109,9 @@ export const CHINESE = {
     '选择一个步骤，或使用方向键。拖动转动视角，滚动缩放。按 Esc 返回搭建。',
   'This is how the manual prints. Change steps and views under Steps. Esc goes back to building.':
     '这是搭建说明的打印效果。可在“步骤”中修改步骤和视角。按 Esc 返回搭建。',
+  'This is what gravity does to your robot. The one you built stays as it was. Drag to look around, scroll to zoom. Esc goes back to building.':
+    '这是机器人受重力作用的样子。你搭建的机器人保持不变。拖动转动视角，滚动缩放。按 Esc 返回搭建。',
+  'Gravity stopped working. Try it again.': '重力功能出错，请重试。',
   "1 part can't be shown. Missing from your library: {0}": '1 个零件无法显示。零件库中缺少：{0}',
   "{0} parts can't be shown. Missing from your library: {1}": '{0} 个零件无法显示。零件库中缺少：{1}',
   "That part couldn't be loaded. Try it again.": '该零件加载失败，请重试。',

@@ -215,18 +215,38 @@ function routesIn(model: PlacedPart[], cables: Cable[], library: Map<string, Par
  * that isn't where it is in the model, because it is being carried, hangs loose until it is put down.
  */
 export function layCables(cables: Cable[] = [], parts: PlacedPart[], model: PlacedPart[], library: Map<string, Part>): PlacedPart[] {
-  const cable = library.get(CABLE)
-  if (!cable || !cables.length) return []
+  if (!library.has(CABLE) || !cables.length) return []
   const byId = new Map(parts.map((p) => [p.id, p]))
   const routes = routesIn(model, cables, library)
   return cables.flatMap((c) => {
     const ports = portsFor(c, byId, library)
     if (!ports) return []
-    const route = routes.get(JSON.stringify(ports))?.route ?? curveOf(ports)
-    const key = `${PREFIX}${c.id} ${JSON.stringify([ports, route.map((p) => p.map(Math.round))])}`
-    if (!library.has(key)) library.set(key, shapeOf(key, cable, ports, route))
-    return [{ id: c.id, part: key, position: [0, 0, 0], rotation: NO_TURN }]
+    return [draw(c, ports, routes.get(JSON.stringify(ports))?.route ?? curveOf(ports), library)]
   })
+}
+
+/** A cable that goes this way between these parts, ready to draw. */
+export function layAlong(cable: Cable, route: Vec3[], parts: PlacedPart[], library: Map<string, Part>): PlacedPart {
+  return draw(cable, portsFor(cable, new Map(parts.map((p) => [p.id, p])), library)!, route, library)
+}
+
+function draw({ id }: Cable, ports: [Port, Port], route: Vec3[], library: Map<string, Part>): PlacedPart {
+  const key = `${PREFIX}${id} ${JSON.stringify([ports, route.map((p) => p.map(Math.round))])}`
+  if (!library.has(key)) library.set(key, shapeOf(key, library.get(CABLE)!, ports, route))
+  return { id, part: key, position: [0, 0, 0], rotation: NO_TURN }
+}
+
+/** The way each cable goes in the finished model, by its id. Cables with an end missing are left out. */
+export function waysOf(cables: Cable[] = [], model: PlacedPart[], library: Map<string, Part>): Map<number, Vec3[]> {
+  if (!library.has(CABLE) || !cables.length) return new Map()
+  const byId = new Map(model.map((p) => [p.id, p]))
+  const routes = routesIn(model, cables, library)
+  return new Map(
+    cables.flatMap((c) => {
+      const ports = portsFor(c, byId, library)
+      return ports ? [[c.id, routes.get(JSON.stringify(ports))!.route]] : []
+    }),
+  )
 }
 
 function shapeOf(id: string, cable: Part, ends: [Port, Port], route: Vec3[]): Part {

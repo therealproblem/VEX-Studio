@@ -39,6 +39,11 @@ test('the whole app switches to Chinese and back without losing work', async ({ 
   await expect(page.locator('#manual-note')).toHaveText('共 2 页。')
   expect(await leftovers(page)).toEqual([])
 
+  await page.getByRole('button', { name: '重力', exact: true }).click()
+  await expect(page.locator('#hint')).toContainText('重力')
+  expect(await leftovers(page)).toEqual([])
+  await page.getByRole('button', { name: '搭建说明', exact: true }).click()
+
   // Switching while the manual is open draws it again, once.
   await page.getByRole('button', { name: 'English' }).click()
   await page.getByRole('button', { name: '中文' }).click()
