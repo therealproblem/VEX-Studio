@@ -247,6 +247,43 @@ test('joined parts move as one, and Shift-drag pulls one off', async ({ page }) 
   expect([...(await at()).keys()]).toEqual([loose, beam, pin])
 })
 
+test('a click selects one part, and a double click everything joined to it', async ({ page }) => {
+  const loose = await placeAt('1x4 Beam', 0.25, 0.7)
+  const beam = await placeAt('1x4 Beam', 0.5, 0.45)
+  await studio.orbit(0, 160)
+  const pin = await studio.attach('1x1 Connector Pin', beam, [0, 0, 0])
+  const top = await studio.attach('1x4 Beam', pin, await studio.freeEnd(pin))
+  const name = page.locator('#hint strong')
+  const grip = (id: number) => studio.between(id, [6.35, 0, 0], [19.05, 0, 0]) // solid, unlike the middle
+  const [onTop, onLoose] = [await grip(top), await grip(loose)]
+
+  await page.mouse.click(onTop.x, onTop.y)
+  await expect(name).toHaveText('1x4 Beam')
+  await page.mouse.dblclick(onTop.x, onTop.y)
+  await expect(name).toHaveText('3 parts')
+  await page.keyboard.down('Shift')
+  await page.mouse.dblclick(onLoose.x, onLoose.y)
+  await page.keyboard.up('Shift')
+  await expect(name).toHaveText('4 parts')
+  await page.mouse.click(onTop.x, onTop.y)
+  await expect(name).toHaveText('1x4 Beam')
+
+  // A click followed quickly by a drag still ends with one part selected.
+  await page.mouse.click(onLoose.x, onLoose.y)
+  await page.mouse.move(onTop.x, onTop.y)
+  await page.mouse.down()
+  await page.mouse.up()
+  await page.mouse.down({ clickCount: 2 })
+  await page.mouse.move(onTop.x + 60, onTop.y - 60, { steps: 4 })
+  await page.mouse.up({ clickCount: 2 })
+  await expect(name).toHaveText('1x4 Beam')
+  await studio.press('ControlOrMeta+z')
+
+  await page.mouse.dblclick(onTop.x, onTop.y)
+  await studio.press('Delete')
+  expect((await studio.project()).parts.map((p) => p.id)).toEqual([loose])
+})
+
 test('Shift-drag on a middle part splits the piece on the side pulled away from', async ({ page }) => {
   await studio.orbit(0, 160)
   const first = await placeAt('1x4 Beam', 0.35, 0.5)
@@ -412,6 +449,7 @@ test('the bottom bar names what is selected', async ({ page }) => {
   await expect(page.locator('#saved')).toContainText('Saved')
   expect(await height()).toBe(before) // parts would shift under the pointer
   await expect(page.locator('#hint')).toContainText('Selected: 3x3 Plate Drag to move')
+  await expect(page.locator('#hint kbd')).toHaveText(['Shift', 'Arrow keys', 'E', 'Q', 'R', 'T', 'Y'])
   await studio.press('ControlOrMeta+a')
   await expect(name).toHaveText('2 parts')
   await studio.press('Escape')

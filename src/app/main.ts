@@ -5,7 +5,7 @@ import { commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo,
 import { HALF_PITCH } from '../core/shape.ts'
 import { findJoints, follow, inWorld, joinedTo, pullOff, rowEnds } from '../core/snap.ts'
 import { add, compose, NO_TURN, times, turn, type Vec3 } from '../core/vec.ts'
-import { aimCarry, carriedParts, HIDDEN_SNAP_DISTANCE, SNAP_DISTANCE, startCarry, stretchCarry, turnCarry, type Carry } from './carry.ts'
+import { aimCarry, carriedParts, HIDDEN_SNAP_DISTANCE, SNAP_DISTANCE, startCarry, stretchCarry, turnCarry, windCarry, type Carry } from './carry.ts'
 import type { Style } from './drawing.ts'
 import { startFall, type Fall } from './fall.ts'
 import { createManual } from './manual.ts'
@@ -65,18 +65,25 @@ function say(message: typeof said) {
 }
 const sayNothing = () => say(() => '')
 
+/** Shows what can be done now. Each key in the text looks like one. */
+function showHint(text: string) {
+  const pieces = text.split(/(Shift|Tab|Esc|Delete|[Aa]rrow keys|方向键|\b[EQRTY]\b)/) // every second one is a key
+  get('hint').replaceChildren(...pieces.map((piece, i) => (i % 2 ? Object.assign(document.createElement('kbd'), { textContent: piece }) : piece)))
+}
+
 function render() {
   const count = history.present.parts.length
   get('saved').textContent = t('{0}. {1}', count === 1 ? t('1 part') : t('{0} parts', count), saveState && t(saveState))
   button('undo').disabled = !history.past.length
   button('redo').disabled = !history.future.length
   if (mode !== 'build') {
-    get('hint').textContent =
+    showHint(
       mode === 'steps'
         ? t('Pick a step, or use the arrow keys. Drag to look around, scroll to zoom. Esc goes back to building.')
         : mode === 'manual'
           ? t('This is how the manual prints. Change steps and views under Steps. Esc goes back to building.')
-          : t('This is what gravity does to your robot. The one you built stays as it was. Drag to look around, scroll to zoom. Esc goes back to building.')
+          : t('This is what gravity does to your robot. The one you built stays as it was. Drag to look around, scroll to zoom. Esc goes back to building.'),
+    )
     if (mode === 'gravity') view.show(fall?.parts() ?? wholeRobot(), new Set(), null)
     return
   }
@@ -107,7 +114,7 @@ function render() {
   palette.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false')
   if (taken) palette.querySelector(`[data-part="${taken}"]`)!.setAttribute('aria-pressed', 'true')
 
-  get('hint').textContent = wiring
+  const hint = wiring
     ? !spots.length
       ? wiring.from
         ? t('Nothing to connect it to. A cable goes between the Robot Brain and a motor or sensor. Esc stop.')
@@ -117,13 +124,16 @@ function render() {
         : t('Click a port to plug the cable in. Drag to look around, Tab next port, Esc stop.')
     : carry
     ? canStretch()
-      ? t('Click to place one, or drag to lay a row. Right-drag to look around. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
+      ? carry.lean
+        ? t('Click to place, drag for a row, Shift-drag around the sprocket. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
+        : t('Click to place one, or drag to lay a row. Right-drag to look around. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
       : t('Click to place. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
     : !nothing
-      ? t('Drag to move. Shift-drag splits it: what you pull away from stays. Arrow keys nudge, E and Q raise and lower, R rotate, T tip over, Y roll sideways.')
+      ? t('Drag to move, Shift-drag to pull apart, double-click to select all joined parts. Arrow keys nudge, E and Q raise and lower, R rotate, T tip over, Y roll sideways.')
       : selected.size
         ? cableHint
         : t('Pick a part on the left. Drag empty space to look around, scroll to zoom.')
+  showHint(hint)
 
   if (nothing || carry || wiring) return
   const [{ part }] = selectedParts()
@@ -285,7 +295,8 @@ function pickUp(kind: Carry['kind'], parts: PlacedPart[], lead: PlacedPart, grab
 const canStretch = () => carry?.kind === 'new' && !!rowEnds(library.get(carry.lead.part)!)
 
 function aim() {
-  if (carry && press?.row) stretchCarry(carry, press.row, view, library, pointer.x, pointer.y)
+  if (carry?.lean && press?.row && press.around) windCarry(carry, press.row, view, pointer.x, pointer.y)
+  else if (carry && press?.row) stretchCarry(carry, press.row, view, library, pointer.x, pointer.y)
   else if (carry) aimCarry(carry, view, library, pointer.x, pointer.y)
   render()
 }
@@ -396,6 +407,7 @@ const angle = (fine: boolean) => (fine ? Math.PI / 12 : Math.PI / 2)
 
 function rotateParts(axis: Vec3, fine: boolean) {
   if (!carry) return turnSelection(axis, angle(fine))
+  if (press?.row) return // a row being laid follows the pointer alone
   turnCarry(carry, turn(axis, angle(fine)), angle(fine))
   aim()
 }
@@ -495,9 +507,12 @@ const showAll = () => {
 type Hit = ReturnType<typeof view.pick>
 /**
  * `hit` is what was under the pointer, and `part` the same if it can be dragged. Cables can't.
- * `row` is where the held part was, if dragging lays a row of it.
+ * `row` is where the held part was, if dragging lays a row of it. With `around`, the row follows the sprocket it starts on.
  */
-let press: { x: number; y: number; hit: Hit; part: Hit; row: Pose | null; moved: boolean } | null = null
+let press: { x: number; y: number; hit: Hit; part: Hit; row: Pose | null; around: boolean; moved: boolean } | null = null
+
+/** What the last press selected. Nothing if it was a drag or placed something, which browsers also count towards a double click. */
+let clicked: number | undefined
 
 /** What comes along when a part is Shift-dragged from where it was pressed to where the pointer is now. */
 function pulledParts(id: number, from: { x: number; y: number }) {
@@ -519,11 +534,12 @@ canvas.addEventListener(
   'pointerdown',
   (e) => {
     track(e)
+    clicked = undefined
     if (e.button !== 0) return
     const hit = carry || wiring || mode !== 'build' ? null : view.pick(pointer.x, pointer.y)
     const isCable = history.present.cables?.some((c) => c.id === hit?.id)
     if (canStretch()) aim()
-    press = { ...pointer, hit, part: isCable ? null : hit, row: canStretch() ? carry!.pose : null, moved: false }
+    press = { ...pointer, hit, part: isCable ? null : hit, row: canStretch() ? carry!.pose : null, around: e.shiftKey, moved: false }
     // Dragging a part moves it or lays a row of it. Dragging anywhere else turns the camera.
     view.controls.enabled = !press.part && !press.row
     if (!view.controls.enabled) canvas.setPointerCapture(e.pointerId) // so letting go outside the view still counts
@@ -533,6 +549,7 @@ canvas.addEventListener(
 
 canvas.addEventListener('pointermove', (e) => {
   track(e)
+  if (press) press.around = e.shiftKey
   // Shift-drag waits a little longer, to be sure which way the pull goes.
   if (press && Math.hypot(pointer.x - press.x, pointer.y - press.y) > (e.shiftKey ? 12 : 4)) press.moved = true
   if (press?.moved && press.part && !carry) {
@@ -562,9 +579,17 @@ canvas.addEventListener('pointerup', (e) => {
     aim()
     return drop(true)
   }
-  const id = done.hit?.id
+  const id = (clicked = done.hit?.id)
   if (!e.shiftKey) selected = new Set(id === undefined ? [] : [id])
   else if (id !== undefined && !selected.delete(id)) selected.add(id)
+  render()
+})
+
+/** A double click takes everything joined to the part. With Shift, that is added to what was selected. */
+canvas.addEventListener('dblclick', (e) => {
+  if (clicked === undefined) return
+  const piece = joinedTo([clicked], findJoints(history.present.parts, library))
+  selected = new Set([...(e.shiftKey ? selected : []), ...piece])
   render()
 })
 
@@ -652,6 +677,14 @@ window.addEventListener('keydown', (e) => {
   e.preventDefault()
   action()
 })
+
+// Shift can go down or up in the middle of a drag, while the pointer rests.
+for (const type of ['keydown', 'keyup'] as const)
+  window.addEventListener(type, (e) => {
+    if (e.key !== 'Shift' || !press?.row) return
+    press.around = e.shiftKey
+    if (press.moved) aim()
+  })
 
 const onClick: Record<string, (e: MouseEvent) => void> = {
   new: () => {
