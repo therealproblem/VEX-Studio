@@ -2,12 +2,12 @@ import { asParts, cablesAddedIn, cablesWithin, fitCables, layCables } from '../c
 import { guidesFor, movedBy, planPulls, type Guide } from '../core/explode.ts'
 import { isWords, language, partName, t } from '../core/language.ts'
 import type { Part } from '../core/part.ts'
-import { alike, type PlacedPart, type Project, type Step } from '../core/project.ts'
+import { alike, type Camera, type PlacedPart, type Project, type Step } from '../core/project.ts'
 import { findJoints } from '../core/snap.ts'
 import { addedIn, builtBy, type Plan } from '../core/steps.ts'
-import { add, length } from '../core/vec.ts'
+import { add, length, type Vec3 } from '../core/vec.ts'
 import type { Planner } from './planner.ts'
-import type { View } from './view.ts'
+import { turned, type View } from './view.ts'
 import { brokenSteps, cableTrouble, titleOf } from './words.ts'
 
 /** Sharp enough for print: about 200 dots per inch on A4. */
@@ -32,6 +32,8 @@ const sizeIn = (name: string) => name.match(/^(\d+x\d+|[\d.]+ ?(mm|毫米)|[\d.]
 /** Thrown to stop drawing pages that are no longer wanted. */
 const STOPPED = new Error('The pages are no longer wanted.')
 
+type Rest<All extends unknown[]> = All extends [unknown, ...infer Others] ? Others : never
+
 /** What the pages are made from. */
 interface Book {
   plan: Plan
@@ -44,8 +46,8 @@ interface Book {
   wired: (standing: PlacedPart[]) => PlacedPart[]
   /** What stands after a step, what is new, and the parts to take for it. */
   stepAt: (i: number) => { standing: PlacedPart[]; fresh: Set<number>; needed: PlacedPart[] }
-  /** Draws a picture for a step. */
-  shoot: (i: number, ...picture: Parameters<View['picture']>) => Promise<Blob>
+  /** A picture for a step, which can be dragged to turn it. `seen` is asked again each time, because cables that aren't on show lose their shape. */
+  shot: (i: number, alt: string, seen: () => PlacedPart[], ...picture: Rest<Parameters<View['picture']>>) => Promise<HTMLElement>
   /** Goes before every picture and page, because once the pages aren't wanted the view is needed elsewhere. */
   goOn: () => void
   /** Adds a page with some of the steps. `make` is told how many pages come before it. */
@@ -104,19 +106,17 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
   }
 
   /** A page for each step, then one with all parts. */
-  async function drawSheets({ steps, all, wired, stepAt, shoot, goOn, addSteps }: Book) {
+  async function drawSheets({ steps, all, wired, stepAt, shot, goOn, addSteps }: Book) {
     const numberOf = (page: number) => element('span', '', t('{0} of {1}', page, steps.length + 1))
     async function sheet(i: number) {
       const step = steps[i]
       const { standing, fresh, needed } = stepAt(i)
-      const drawing = await shoot(i, wired(standing), fresh, step.camera, PICTURE.width, PICTURE.height)
-      goOn()
+      const picture = await shot(i, t('The robot after step {0}, with the new parts outlined', i + 1), () => wired(standing), fresh, step.camera, PICTURE.width, PICTURE.height)
       const lists = [
         ...(step.joins === undefined ? [] : [element('p', 'needed', t('Join piece {0} on.', step.joins))]),
         ...(step.joins === undefined || needed.length ? [partsList(needed, false)] : []),
       ]
-      const shot = element('div', 'shot', image(keep(drawing), t('The robot after step {0}, with the new parts outlined', i + 1)))
-      return element('section', 'page', element('h2', '', titleOf(step, i)), element('div', '', ...lists), shot, element('p', 'foot', numberOf(i + 1)))
+      return element('section', 'page', element('h2', '', titleOf(step, i)), element('div', '', ...lists), picture, element('p', 'foot', numberOf(i + 1)))
     }
     for (const i of steps.keys()) await addSteps([i], () => sheet(i))
     goOn()
@@ -125,7 +125,7 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
   }
 
   /** Pages like those of VEX's own booklets: a cover, all parts, then the steps two by two. */
-  async function drawBooklet({ plan, steps, parts, all, wired, stepAt, shoot, goOn, addSteps }: Book) {
+  async function drawBooklet({ plan, steps, parts, all, wired, stepAt, shot, goOn, addSteps }: Book) {
     const joints = findJoints([...parts.values()], library)
     const pulls = planPulls(plan, [...parts.values()], library)
     const mm = (size: number) => `calc(${size.toFixed(1)} * var(--mm))`
@@ -164,22 +164,20 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
       const off = movedBy(pulls[i], standing.map((p) => p.id), i, 1)
       const still = standing.filter((p) => !length(off.get(p.id)!))
       const isApart = still.length < standing.length
-      const shot = async (seen: PlacedPart[], from: Parameters<typeof view.picture>[2], share: number, alt: string, guides?: Guide[]) => {
+      const cut = async (seen: () => PlacedPart[], from: Parameters<typeof view.picture>[2], share: number, alt: string, guides?: Guide[]) => {
         const [width, height] = isAlone ? [204 * share, 102] : [102, 102 * share]
-        const drawing = await shoot(i, seen, fresh, from, width * DOTS_PER_MM, height * DOTS_PER_MM, { guides })
-        const made = element('div', 'shot', image(keep(drawing), alt))
+        const made = await shot(i, alt, seen, fresh, from, width * DOTS_PER_MM, height * DOTS_PER_MM, { guides })
         made.style.flexGrow = String(share)
         return made
       }
       const shots: HTMLElement[] = []
       if (isApart) {
         const apart = standing.map((p) => ({ ...p, position: add(p.position, off.get(p.id)!) }))
-        const cables = wired(still).slice(still.length)
         const side = step.camera && add(step.camera.position, step.camera.target, -1)
-        shots.push(await shot([...apart, ...cables], side, 0.6, '', guidesFor(joints, parts, off, library)))
+        shots.push(await cut(() => [...apart, ...wired(still).slice(still.length)], side, 0.6, '', guidesFor(joints, parts, off, library)))
       }
       const now = view.getCamera()
-      shots.push(await shot(wired(standing), step.camera ?? (isApart ? add(now.position, now.target, -1) : undefined), isApart ? 0.4 : 1, t('The robot after step {0}, with the new parts outlined', i + 1)))
+      shots.push(await cut(() => wired(standing), step.camera ?? (isApart ? add(now.position, now.target, -1) : undefined), isApart ? 0.4 : 1, t('The robot after step {0}, with the new parts outlined', i + 1)))
 
       const number = element('span', 'gear', String(i + 1))
       number.insertAdjacentHTML('afterbegin', `<svg viewBox="0 0 100 100" aria-hidden="true"><polygon points="${GEAR}"/></svg>`)
@@ -222,14 +220,14 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
   function setDone(is: boolean) {
     isDone = is
     print.disabled = !is
-    for (const made of pages.querySelectorAll<HTMLButtonElement>('.see-through')) made.disabled = !is
+    for (const made of pages.querySelectorAll('button')) made.disabled = !is
   }
 
-  /** Says that drawing `shown` went wrong, unless it was stopped on purpose. */
-  const giveUp = (shown: Project) => (error: unknown) => {
+  /** Says that drawing went wrong, unless it was stopped on purpose. `mine` is the run it was for. */
+  const giveUp = (mine: number) => (error: unknown) => {
     if (error === STOPPED) return
     console.error(error)
-    if (!isShown(shown)) return
+    if (mine !== run) return
     project = null
     note.textContent = t('Something went wrong while making the manual. Go back to Steps, then try Manual again.')
   }
@@ -261,19 +259,89 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
     const isFaded = (i: number) => steps[i].seeThrough ?? view.isSeeThrough()
     /** The steps with new parts that are hidden. */
     const blocked = new Set<number>()
-    const shoot: Book['shoot'] = async (i, seen, fresh, from, width, height, options) => {
-      goOn()
-      const { drawing, isBlocked } = await view.picture(seen, fresh, from, width, height, { ...options, fades: isFaded(i) })
-      if (isBlocked) blocked.add(i)
-      return drawing
+    /** What each picture shows, to turn it. `side` is where it is seen from. */
+    const shots = new WeakMap<Element, { i: number; side: Vec3; aspect: number; seen: () => PlacedPart[]; draft: (side: Vec3) => Promise<Blob> }>()
+    const shot: Book['shot'] = async (i, alt, seen, fresh, from, width, height, options) => {
+      async function shoot(from?: Camera | Vec3, isDraft = false) {
+        goOn()
+        const { drawing, isBlocked } = await view.picture(seen(), fresh, from, width, height, { ...options, fades: isFaded(i), isDraft })
+        goOn()
+        if (isBlocked) blocked.add(i)
+        return drawing
+      }
+      const made = element('div', 'shot', Object.assign(image(keep(await shoot(from)), alt), { draggable: false }))
+      const { position, target } = view.getCamera()
+      shots.set(made, { i, side: add(position, target, -1), aspect: width / height, seen, draft: (side) => shoot(side, true) })
+      return made
     }
     const addSteps: Book['addSteps'] = async (which, make) => {
       async function put(old?: HTMLElement) {
+        for (const i of which) blocked.delete(i)
         const page = await make(old ? [...pages.children].indexOf(old) : pages.children.length)
         goOn()
         if (which.some((i) => blocked.has(i))) page.querySelector('.foot')!.prepend(switchFor(page))
+        for (const i of which) if (steps[i].camera) lastShot(page, i).append(resetFor(page, i))
+        page.addEventListener('pointerdown', (e) => startTurn(page, e))
         await addPage(page, old)
         return page
+      }
+      /** Changes steps on this page, and draws only this page again. */
+      async function change(page: HTMLElement, changed: number[], by: Partial<Step>) {
+        for (const i of changed) steps[i] = { ...steps[i], ...by }
+        project = { ...project!, steps: [...steps] } // so that saving it doesn't draw every page again
+        save(project.steps!)
+        setDone(false)
+        const next = await put(page)
+        goOn()
+        setDone(true)
+        return next
+      }
+      /** The picture of a whole step. In the VEX style another comes before it, with the new parts still off. */
+      const lastShot = (page: HTMLElement, i: number) => [...page.querySelectorAll('.shot')].findLast((e) => shots.get(e)!.i === i)!
+      /** Goes back to the view that is picked automatically, in all pictures of a step. */
+      function resetFor(page: HTMLElement, i: number) {
+        const made = element('button', 'reset-view', t('Reset view'))
+        made.title = t('Pick the view automatically')
+        made.disabled = !isDone
+        made.addEventListener('click', () => void change(page, [i], { camera: undefined }).catch(giveUp(mine)))
+        return made
+      }
+      /** Turns a picture while it is dragged. Then its step is seen from there in all its pictures. */
+      function startTurn(page: HTMLElement, start: PointerEvent) {
+        const pressed = start.target as Element
+        const made = pressed.closest('button') ? null : pressed.closest<HTMLElement>('.shot')
+        const own = made && shots.get(made)
+        if (!own || !isDone || start.button || start.pointerType === 'touch') return // touch scrolls the pages
+        const img = made.querySelector('img')!
+        let isHeld = true
+        let side = own.side
+        async function turn() {
+          setDone(false)
+          for (let drawn = own!.side; isHeld || drawn !== side; ) {
+            goOn()
+            if (drawn === side) {
+              await new Promise(requestAnimationFrame)
+              continue
+            }
+            drawn = side
+            const src = URL.createObjectURL(await own!.draft(side))
+            img.src = src
+            await img.decode().catch(() => {}) // only a preview
+            URL.revokeObjectURL(src)
+          }
+          goOn()
+          const whole = shots.get(lastShot(page, own!.i))!
+          await change(page, [own!.i], { camera: view.cameraFrom(whole.seen(), side, whole.aspect) })
+        }
+        made.setPointerCapture(start.pointerId)
+        made.addEventListener('pointermove', (e) => {
+          const [right, down] = [e.clientX - start.clientX, e.clientY - start.clientY]
+          const isFirst = side === own.side
+          if (!isHeld || (isFirst && Math.hypot(right, down) < 4)) return // a click
+          side = turned(own.side, right / made.clientHeight, down / made.clientHeight)
+          if (isFirst) turn().catch(giveUp(mine))
+        })
+        made.addEventListener('lostpointercapture', () => (isHeld = false), { once: true })
       }
       /** Fades what hides the new parts on this page, or doesn't. */
       function switchFor(page: HTMLElement) {
@@ -283,22 +351,16 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
         made.setAttribute('aria-pressed', String(isOn))
         made.disabled = !isDone
         made.addEventListener('click', () => {
-          for (const i of which) steps[i] = { ...steps[i], seeThrough: !isOn }
-          project = { ...project!, steps: [...steps] } // so that saving it doesn't draw every page again
-          save(project.steps!)
-          setDone(false)
-          put(page).then((next) => {
-            goOn()
-            setDone(true)
-            next.querySelector<HTMLElement>('.see-through')?.focus()
-          }).catch(giveUp(project))
+          change(page, which, { seeThrough: !isOn })
+            .then((next) => next.querySelector<HTMLElement>('.see-through')?.focus())
+            .catch(giveUp(mine))
         })
         return made
       }
       await put()
     }
     const drawPages = view.getStyle() === 'vex' ? drawBooklet : drawSheets
-    await drawPages({ plan: answer.plan, steps, parts, all, wired, stepAt, shoot, goOn, addSteps })
+    await drawPages({ plan: answer.plan, steps, parts, all, wired, stepAt, shot, goOn, addSteps })
     goOn()
     setDone(true)
     const missing = next.parts.length - parts.size
@@ -334,7 +396,7 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
       }
       setDone(false)
       clear()
-      draw(next).catch(giveUp(next))
+      draw(next).catch(giveUp(run))
     },
     close() {
       if (!isDone) forget() // stop drawing: the view is needed elsewhere

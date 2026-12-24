@@ -430,6 +430,10 @@ canvas {
 }
 .shot {
   position: relative; /* so a tall list can make the page longer, but the picture can't */
+  cursor: grab;
+}
+.shot:active {
+  cursor: grabbing;
 }
 .shot img {
   position: absolute;
@@ -448,7 +452,13 @@ canvas {
 .foot :last-child {
   margin-left: auto;
 }
-/* Only on screen. */
+/* Only on screen, like the one below. */
+.reset-view {
+  position: absolute;
+  top: 0;
+  right: 0;
+  font-size: 0.8rem;
+}
 .see-through {
   padding: 0 0.75em;
   font: inherit;
@@ -685,7 +695,7 @@ article:only-of-type .shots {
     height: auto;
   }
   body:has(#manual:not([hidden])) > :not(#manual),
-  .see-through,
+  .page button,
   #manual-note {
     display: none;
   }

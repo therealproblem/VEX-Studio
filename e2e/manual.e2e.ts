@@ -302,3 +302,85 @@ test('the build can be named, and the name goes on the cover', async ({ page }) 
   await button(page, 'New').click()
   expect((await studio.project()).name).toBeUndefined()
 })
+
+for (const [style, step] of [['instructions', 1], ['vex', 2]] as const)
+  test(`dragging a picture in the manual turns its step (${style})`, async ({ page }, info) => {
+    test.slow() // it draws all pages three times
+    const errors: string[] = []
+    page.on('console', (m) => (m.type() === 'error' || m.text().includes('GL_INVALID')) && errors.push(m.text()))
+    page.on('pageerror', (e) => errors.push(e.message))
+    const studio = await openSteps(page, await drivetrain())
+    await page.getByLabel('Style').selectOption(style)
+    await button(page, 'Manual').click()
+    const print = button(page, 'Print or save as PDF')
+    await expect(print).toBeEnabled({ timeout: 20_000 })
+    const pictures = () => page.locator('.page').evaluateAll((all) => all.map((p) => [...p.querySelectorAll<HTMLImageElement>('.shot img')].map((i) => i.src).join()))
+    const cameras = async () => (await studio.project()).steps?.map((s) => s.camera)
+    const shot = page.locator('.shot').nth(step) // in the VEX style, step 2 with its parts still off
+    const drag = async (right: number, down: number) => {
+      await shot.scrollIntoViewIfNeeded()
+      const box = (await shot.boundingBox())!
+      const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x + right, y + down, { steps: 5 })
+    }
+    const before = await pictures()
+
+    // A click is no drag.
+    await drag(1, 0)
+    await page.mouse.up()
+    await expect(print).toBeEnabled()
+    expect(await pictures()).toEqual(before)
+    expect(await cameras()).toBe(undefined)
+
+    // The picture follows the pointer. Letting go draws only this page again.
+    const src = await shot.locator('img').getAttribute('src')
+    const bytes = () => shot.locator('img').evaluate(async (img: HTMLImageElement) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', await (await fetch(img.src)).arrayBuffer()))].join())
+    const automatic = await bytes()
+    await drag(120, 40)
+    await expect(shot.locator('img')).not.toHaveAttribute('src', src!)
+    expect(await cameras()).toBe(undefined)
+    await page.mouse.up()
+    await expect(print).toBeEnabled()
+    const after = await pictures()
+    expect(after.filter((src, i) => src !== before[i])).toHaveLength(1)
+    const kept = (await cameras())!
+    expect(kept.flatMap((camera, i) => (camera ? [i] : []))).toEqual([1])
+    await page.screenshot({ path: info.outputPath('turned.png') })
+
+    // Resetting brings the automatic view back, and only this step has the button.
+    const reset = button(page, 'Reset view')
+    await expect(reset).toHaveCount(1)
+    await page.emulateMedia({ media: 'print' })
+    await expect(reset).toBeHidden()
+    await page.emulateMedia({ media: null })
+    const turned = await bytes()
+    await reset.click()
+    await expect(reset).toHaveCount(0)
+    await expect(print).toBeEnabled()
+    expect((await cameras())!.filter(Boolean)).toEqual([])
+    expect(await bytes()).toBe(automatic)
+    expect(turned).not.toBe(automatic)
+    await drag(120, 40)
+    await page.mouse.up()
+    await expect(reset).toBeEnabled()
+
+    // The step has the view under Steps too, where undo takes it back.
+    await button(page, 'Steps').click()
+    await row(page, 2).click()
+    await expect(button(page, 'Pick the view automatically')).toBeEnabled()
+    await button(page, 'Undo').click()
+    await button(page, 'Manual').click()
+    await expect(print).toBeEnabled({ timeout: 20_000 })
+    expect((await cameras())!.filter(Boolean)).toEqual([])
+
+    // Leaving halfway keeps the step as it was, and the next visit draws its pages again.
+    await drag(120, 40)
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    await button(page, 'Manual').click()
+    await expect(print).toBeEnabled({ timeout: 20_000 })
+    expect((await cameras())!.filter(Boolean)).toEqual([])
+    expect(errors).toEqual([])
+  })

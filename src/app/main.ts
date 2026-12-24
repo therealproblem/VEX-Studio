@@ -102,7 +102,7 @@ function render() {
       mode === 'steps'
         ? t('Pick a step, or use the arrow keys. Drag to look around, scroll to zoom. Esc goes back to building.')
         : mode === 'manual'
-          ? t('This is how the manual prints. Change steps and views under Steps. Esc goes back to building.')
+          ? t('This is how the manual prints. Drag a picture to turn it. Change steps under Steps. Esc goes back to building.')
           : t('This is what gravity does to your robot. The one you built stays as it was. Drag to look around, scroll to zoom. Esc goes back to building.'),
     )
     if (mode === 'gravity') view.show(fall?.parts() ?? wholeRobot(), new Set(), null)

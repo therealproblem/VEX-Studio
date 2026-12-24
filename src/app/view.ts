@@ -478,6 +478,14 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     redraw()
   }
 
+  /** The camera that shows all of these parts from a side, in a picture of this shape. Only for while the canvas is off screen, like `picture`. */
+  function cameraFrom(parts: PlacedPart[], side: Vec3, aspect: number): Camera {
+    camera.aspect = aspect
+    camera.updateProjectionMatrix()
+    fitCorners(cornersOf(parts), new THREE.Vector3(...side))
+    return getCamera()
+  }
+
   /** Small pictures next to each other, one for each of `SIDES`. */
   const SMALL = { width: 160, height: 120 }
   const probe = new THREE.WebGLRenderTarget(SMALL.width * SIDES.length, SMALL.height)
@@ -607,10 +615,11 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   /**
    * Draws a step for the manual, always in the light theme. The canvas must be off screen: it gets its own size back when it is next shown.
    * `from` is the camera, or only the side to look from. The guides show where parts go. Also tells whether anything hides the new parts, faded or not.
+   * A draft is quicker: it has a quarter of the dots, and only looks for what hides the new parts if that is to be faded.
    */
-  async function picture(parts: PlacedPart[], fresh: Set<number>, from: Camera | Vec3 | undefined, width: number, height: number, { guides = [] as Guide[], fades = isSeeThrough, isCover = false } = {}): Promise<{ drawing: Blob; isBlocked: boolean }> {
+  async function picture(parts: PlacedPart[], fresh: Set<number>, from: Camera | Vec3 | undefined, width: number, height: number, { guides = [] as Guide[], fades = isSeeThrough, isCover = false, isDraft = false } = {}): Promise<{ drawing: Blob; isBlocked: boolean }> {
     blocking = new Set()
-    renderer.setPixelRatio(2) // so lines and outlines are as thick for their picture as on screen
+    renderer.setPixelRatio(isDraft ? 1 : 2) // so lines and outlines are as thick for their picture as on screen
     renderer.setSize(width / 2, height / 2, false)
     camera.aspect = width / height
     camera.updateProjectionMatrix()
@@ -618,7 +627,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     if (Array.isArray(from)) fitCorners(cornersOf(parts), new THREE.Vector3(...from))
     else if (from) setCamera(from)
     else fitClearly(parts)
-    const hidden = findBlocking()
+    const hidden = isDraft && !fades ? new Set<number>() : findBlocking()
     if (fades) blocking = hidden
     place()
     paintAround(false)
@@ -700,7 +709,15 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     redraw()
   }
 
-  return { show, showPorts, setStyle, spotsInView, keepInView, setSeeThrough, isSeeThrough: () => isSeeThrough, blocking: () => blocking, setDark, pick, meet, onLevel, onLine, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, getStyle: () => style, picture, partPicture, showFloor, controls }
+  return { show, showPorts, setStyle, spotsInView, keepInView, setSeeThrough, isSeeThrough: () => isSeeThrough, blocking: () => blocking, setDark, pick, meet, onLevel, onLine, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, getStyle: () => style, picture, cameraFrom, partPicture, showFloor, controls }
+}
+
+/** The side to look from after dragging this far, in heights of the picture. Turns as the 3D view does. */
+export function turned(side: Vec3, right: number, down: number): Vec3 {
+  const at = new THREE.Spherical().setFromVector3(new THREE.Vector3(...side))
+  at.theta -= right * 2 * Math.PI
+  at.phi -= down * 2 * Math.PI
+  return new THREE.Vector3().setFromSpherical(at.makeSafe()).toArray()
 }
 
 /** Draws a small picture of each part for the palette. */

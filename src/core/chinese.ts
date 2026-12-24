@@ -136,8 +136,8 @@ export const CHINESE = {
     '点击放置一个，拖动放置一排，按住 Shift 拖动可绕链轮。R 旋转，T 前后翻转，Y 左右翻转，Tab 换下一个孔，Esc 停止。',
   'Pick a step, or use the arrow keys. Drag to look around, scroll to zoom. Esc goes back to building.':
     '选择一个步骤，或使用方向键。拖动转动视角，滚动缩放。按 Esc 返回搭建。',
-  'This is how the manual prints. Change steps and views under Steps. Esc goes back to building.':
-    '这是搭建说明的打印效果。可在“步骤”中修改步骤和视角。按 Esc 返回搭建。',
+  'This is how the manual prints. Drag a picture to turn it. Change steps under Steps. Esc goes back to building.':
+    '这是搭建说明的打印效果。拖动图片可转动视角。可在“步骤”中修改步骤。按 Esc 返回搭建。',
   'This is what gravity does to your robot. The one you built stays as it was. Drag to look around, scroll to zoom. Esc goes back to building.':
     '这是机器人受重力作用的样子。你搭建的机器人保持不变。拖动转动视角，滚动缩放。按 Esc 返回搭建。',
   'Gravity stopped working. Try it again.': '重力功能出错，请重试。',
@@ -196,6 +196,7 @@ export const CHINESE = {
   'Build instructions': '搭建说明',
   'See through': '透视',
   'See through (fades what hides the outlined parts)': '透视（淡化遮挡所选零件的物体）',
+  'Reset view': '重置视角',
   'Fades what hides the new parts on this page': '淡化此页中遮挡新零件的物体',
   'Build name': '作品名称',
   'Name this build': '为此作品命名',
