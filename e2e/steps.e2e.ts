@@ -128,3 +128,21 @@ test('the style applies to building, the steps and the manual', async ({ page },
   expect((await view.screenshot()).equals(building)).toBe(true)
   expect(errors).toEqual([])
 })
+
+test('the steps are worked out while building pauses, before they are asked for', async ({ page }) => {
+  const studio = new Studio(page)
+  await studio.open()
+  let started = 0
+  page.on('worker', () => started++)
+  await page.locator('#file').setInputFiles('e2e/drivetrain.json')
+  await expect(page.locator('#message')).toContainText('Opened')
+  await expect.poll(() => started).toBe(1)
+  await page.getByRole('button', { name: 'Steps', exact: true }).click()
+  await expect(page.locator('#steps button')).toHaveCount(11)
+  expect(started).toBe(1)
+
+  // After a reload too.
+  await expect(page.locator('#saved')).toContainText('Saved in this browser')
+  await page.reload()
+  await expect.poll(() => started).toBe(2)
+})

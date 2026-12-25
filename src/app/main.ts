@@ -224,6 +224,15 @@ function saveNow() {
   render()
 }
 
+let planTimer = 0
+/** Works out the steps once building pauses, so that they are ready when Steps or Manual is opened. */
+function planAhead() {
+  clearTimeout(planTimer)
+  planTimer = window.setTimeout(() => {
+    if (mode === 'build' && history.present.parts.length) plan(history.present).catch(() => {}) // opening the steps tries again, and says so if it fails
+  }, 1000)
+}
+
 function setHistory(next: History) {
   history = next
   const ids = new Set([...history.present.parts, ...(history.present.cables ?? [])].map((p) => p.id))
@@ -231,6 +240,7 @@ function setHistory(next: History) {
   saveState = history.present === lastSaved ? 'Saved in this browser' : 'Saving…' // undo can bring back what is saved
   clearTimeout(saveTimer)
   saveTimer = window.setTimeout(saveNow, 300)
+  planAhead()
   if (mode === 'steps') steps.open(history.present)
   if (mode === 'manual') manual.open(history.present)
   render()
@@ -286,6 +296,7 @@ async function restore() {
     lastSaved = project
     saveState = 'Saved in this browser'
     mentionMissing(history.present)
+    planAhead()
   } catch (error) {
     localStorage.setItem(`${STORE}.damaged`, text) // keep it: the next save would overwrite it
     say(() => t("Your last project couldn't be opened. {0}", (error as Error).message))
