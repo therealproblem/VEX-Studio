@@ -102,18 +102,35 @@ async function pickCable(page: Page, [part, port]: [number, number], [otherPart,
   throw new Error('No cable found')
 }
 
-test('a cable can be picked and unplugged on its own, and dragging it moves nothing', async ({ page }) => {
+test('a cable can be picked, led another way by dragging it, and unplugged', async ({ page }) => {
   const cables: Project['cables'] = [{ id: 9, ends: [{ part: BRAIN, port: 5 }, { part: MOTOR, port: 0 }] }]
   const studio = await open(page, { ...robot, cables })
-  const spot = await pickCable(page, [BRAIN, 5], [MOTOR, 0])
+  await pickCable(page, [BRAIN, 5], [MOTOR, 0])
+  const box = (await page.locator('#view').boundingBox())!
+  const middle = await page.evaluate(() => (window as any).studio.locateCable(9, 0.5))
+  const spot = { x: box.x + middle.x, y: box.y + middle.y }
   await expect(page.locator('#hint')).toContainText('Press Delete to unplug this cable')
   await expect(button(page, 'Rotate')).toBeDisabled()
   await studio.press('r', 'e')
   await page.mouse.move(spot.x, spot.y)
   await page.mouse.down()
   await page.mouse.move(spot.x + 60, spot.y, { steps: 4 })
+  await expect(page.locator('#hint')).toContainText('Let go where the cable should pass')
+  await studio.press('Escape')
+  await page.mouse.move(spot.x + 90, spot.y, { steps: 2 })
   await page.mouse.up()
   expect(await studio.project()).toEqual({ ...robot, cables })
+
+  await page.mouse.move(spot.x, spot.y)
+  await page.mouse.down()
+  await page.mouse.move(spot.x + 30, spot.y - 120, { steps: 6 })
+  await page.mouse.up()
+  const pulled = await studio.project()
+  expect(pulled.parts).toEqual(robot.parts)
+  expect(pulled.cables).toEqual([{ ...cables[0], bends: [{ part: expect.any(Number), at: expect.any(Array) }] }])
+  await button(page, 'Lead the cable automatically').click()
+  expect(await studio.project()).toEqual({ ...robot, cables })
+  await expect(button(page, 'Lead the cable automatically')).toBeHidden()
   await button(page, 'Delete').click()
   expect(await studio.project()).toEqual(robot)
   await studio.press('ControlOrMeta+z')
@@ -189,4 +206,58 @@ test('a manual page that joins a piece and plugs in a cable has its picture', as
   const joining = page.locator('.page').nth(2)
   await expect(joining).toContainText('Join piece 1 on.1 ×200 mm Smart Cable')
   expect((await joining.locator('.shot img').boundingBox())!.height).toBeGreaterThan(300)
+})
+
+test('the end of a cable is dragged to another port', async ({ page }, info) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  const bends = [{ part: BRAIN, at: [60, 70, 60] as [number, number, number] }]
+  const cables: Project['cables'] = [
+    { id: 9, ends: [{ part: BRAIN, port: 5 }, { part: MOTOR, port: 0 }], size: 400, bends },
+    { id: 10, ends: [{ part: COLOR, port: 0 }, { part: BRAIN, port: 0 }] },
+  ]
+  const studio = await open(page, { ...robot, cables })
+  const box = (await page.locator('#view').boundingBox())!
+  const hint = page.locator('#hint')
+  const portAt = async (part: number, port: number) => {
+    const spot = await page.evaluate(([part, port]) => (window as any).studio.locatePort(part, port), [part, port])
+    return { x: box.x + spot.x, y: box.y + spot.y }
+  }
+  /** Takes hold of a cable by one end and drags it to a port. */
+  async function dragEnd(id: number, end: 0 | 1, part: number, port: number) {
+    for (const along of [0, 0.02, 0.04, 0.06, 0.08, 0.1]) {
+      const spot = await page.evaluate(([id, along]) => (window as any).studio.locateCable(id, along), [id, end ? 1 - along : along])
+      await page.mouse.click(box.x + spot.x, box.y + spot.y)
+      if ((await hint.textContent())!.includes('Drag the cable or its ends')) break
+    }
+    await expect(hint).toContainText('Drag the cable or its ends')
+    await page.mouse.down()
+    const goal = await portAt(part, port)
+    await page.mouse.move(goal.x + 50, goal.y - 90, { steps: 4 })
+    await page.mouse.move(goal.x, goal.y, { steps: 4 })
+    await expect(hint).toContainText('Let go at the port')
+  }
+  const cable = async (id: number) => (await studio.project()).cables!.find((c) => c.id === id)
+
+  // To another port of the brain. All else about the cable stays.
+  await dragEnd(9, 0, BRAIN, 3)
+  await page.screenshot({ path: info.outputPath('moving.png') })
+  await page.mouse.up()
+  expect(await cable(9)).toEqual({ ...cables[0], ends: [{ part: BRAIN, port: 3 }, { part: MOTOR, port: 0 }] })
+  // To another part.
+  await dragEnd(9, 1, BUMPER, 0)
+  await page.mouse.up()
+  expect(await cable(9)).toEqual({ ...cables[0], ends: [{ part: BRAIN, port: 3 }, { part: BUMPER, port: 0 }] })
+  await studio.press('ControlOrMeta+z', 'ControlOrMeta+z')
+  expect(await studio.project()).toEqual({ ...robot, cables })
+
+  // Nothing changes on a port that is taken, back where it was, or after Escape or Delete.
+  const before = await studio.project()
+  for (const [port, key] of [[0, null], [5, null], [3, 'Escape'], [3, 'Delete']] as const) {
+    await dragEnd(9, 0, BRAIN, port)
+    if (key) await studio.press(key)
+    await page.mouse.up()
+    expect(await studio.project()).toEqual(before)
+  }
+  expect(errors).toEqual([])
 })

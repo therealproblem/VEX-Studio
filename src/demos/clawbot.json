@@ -215,7 +215,7 @@
     {"id":208,"ends":[{"part":134,"port":11},{"part":106,"port":0}]},
     {"id":209,"ends":[{"part":134,"port":6},{"part":20,"port":0}]},
     {"id":210,"ends":[{"part":134,"port":3},{"part":53,"port":0}]},
-    {"id":211,"ends":[{"part":159,"port":0},{"part":134,"port":9}]}
+    {"id":211,"ends":[{"part":159,"port":0},{"part":134,"port":0}],"bends":[{"part":197,"at":[0,0.1,0]},{"part":196,"at":[0,0.1,0]}]}
   ],
   "steps": [
     {"piece":0,"parts":[1,2,3]},

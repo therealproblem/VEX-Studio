@@ -52,3 +52,16 @@ test('tells a cord that goes through a part from one that goes around', () => {
   const around = createRouter(wall, library).find(a, [1, 0, 0], b, [-1, 0, 0])
   expect(goThrough([[a, b], around, [a, [-10, 40, 0]]], wall, library)).toEqual([true, false, false])
 })
+
+test('passes its stops in order, also one against a wall or inside a closed box, and goes through no part on the way', () => {
+  const wall = [place(1, 'wall')]
+  const [a, b]: Vec3[] = [[-50, 40, 0], [50, 40, 0]]
+  const stops: Vec3[] = [[-8.5, 60, 30], [0, 95, 0], [30, 70, -20]]
+  const way = createRouter(wall, library).find(a, [1, 0, 0], b, [-1, 0, 0], stops.map((at) => ({ at })))
+  const passed = stops.map((stop) => way.findIndex((p) => distance(p, stop) < 1e-6))
+  expect(passed.every((at, i) => at > (passed[i - 1] ?? 0))).toBe(true)
+  expect(goThrough([way], wall, library)).toEqual([false])
+  const inBox = createRouter([place(1, 'crate')], library).find([-90, 40, 0], [1, 0, 0], [90, 40, 0], [-1, 0, 0], [{ at: [0, 40, 0] }])
+  expect(inBox.some((p) => distance(p, [0, 40, 0]) < 1e-6)).toBe(true)
+  expect(inBox.flat().every(Number.isFinite)).toBe(true)
+})

@@ -305,13 +305,25 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     if (isDrawn(style)) raycaster.ray.recast(-FAR_BACK)
   }
 
-  /** The part under a point on the canvas. */
-  function pick(x: number, y: number): { id: number; at: Vec3 } | null {
+  /** The part under a point on the canvas, looking past those in `ignore`. `out` points away from its surface there. */
+  function pick(x: number, y: number, ignore = new Set<number>()): { id: number; at: Vec3; out: Vec3 } | null {
     aim(x, y)
     const meshes = [...batches.values()].flatMap((b) => b.meshes)
-    const hit = raycaster.intersectObjects(meshes, false)[0]
+    const idOf = (hit: THREE.Intersection) => batches.get(hit.object.userData.part)!.ids[hit.instanceId!]
+    const hit = raycaster.intersectObjects(meshes, false).find((h) => !ignore.has(idOf(h)))
     if (!hit) return null
-    return { id: batches.get(hit.object.userData.part)!.ids[hit.instanceId!], at: hit.point.toArray() }
+    const matrix = new THREE.Matrix4()
+    ;(hit.object as THREE.InstancedMesh).getMatrixAt(hit.instanceId!, matrix)
+    const out = hit.face!.normal.clone().transformDirection(matrix)
+    if (out.dot(raycaster.ray.direction) > 0) out.negate()
+    return { id: idOf(hit), at: hit.point.toArray(), out: out.toArray() }
+  }
+
+  /** The point under the pointer that is as deep in the picture as `at`. */
+  function asDeepAs(x: number, y: number, at: Vec3): Vec3 {
+    aim(x, y)
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()), new THREE.Vector3(...at))
+    return raycaster.ray.intersectPlane(plane, new THREE.Vector3())?.toArray() ?? at
   }
 
   /** Where the pointer first meets one of these parts. It goes by the box around each, so pointing at a hole counts too. */
@@ -709,7 +721,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     redraw()
   }
 
-  return { show, showPorts, setStyle, spotsInView, keepInView, setSeeThrough, isSeeThrough: () => isSeeThrough, blocking: () => blocking, setDark, pick, meet, onLevel, onLine, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, getStyle: () => style, picture, cameraFrom, partPicture, showFloor, controls }
+  return { show, showPorts, setStyle, spotsInView, keepInView, setSeeThrough, isSeeThrough: () => isSeeThrough, blocking: () => blocking, setDark, pick, asDeepAs, meet, onLevel, onLine, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, getStyle: () => style, picture, cameraFrom, partPicture, showFloor, controls }
 }
 
 /** The side to look from after dragging this far, in heights of the picture. Turns as the 3D view does. */

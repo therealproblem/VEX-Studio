@@ -44,12 +44,20 @@ export interface PortRef {
   port: number
 }
 
+/** A spot the user has pulled a cable to. `at` is in the part's own coordinates, so the cable comes along when the part moves. */
+export interface Bend {
+  part: number
+  at: Vec3
+}
+
 export interface Cable {
   /** Never the same as a part's id. */
   id: number
   ends: [PortRef, PortRef]
   /** The length in millimetres. Left out while the app picks it. */
   size?: number
+  /** Where the cable has to pass, from its first end to its second. Left out while the app picks the whole way. */
+  bends?: Bend[]
   /** Which rope, belt or rubber band this is, such as 228-2500-430. Left out for a Smart Cable. */
   rope?: string
 }
@@ -80,13 +88,18 @@ export function putParts(project: Project, parts: PlacedPart[]): Project {
   return { ...project, parts: [...kept, ...incoming.values()] }
 }
 
-/** Removes parts and cables. A cable also goes when a part it is plugged into does. */
+/** Removes parts and cables. A cable also goes when a part it is plugged into does, and lets go of any other part that does. */
 export function removeParts({ steps, cables, ...project }: Project, ids: Set<number>): Project {
   // Ids are used again, so the steps must not remember a part that is gone.
   const kept = steps && dropFromSteps(steps, ids)
-  const plugged = cables?.filter((c) => !ids.has(c.id) && !c.ends.some((end) => ids.has(end.part)))
+  const plugged = cables
+    ?.filter((c) => !ids.has(c.id) && !c.ends.some((end) => ids.has(end.part)))
+    .map((c) => (c.bends?.some((b) => ids.has(b.part)) ? bend(c, c.bends.filter((b) => !ids.has(b.part))) : c))
   return { ...project, parts: project.parts.filter((p) => !ids.has(p.id)), ...(plugged?.length && { cables: plugged }), ...(kept?.length && { steps: kept }) }
 }
+
+/** The same cable, passing these spots. */
+export const bend = ({ bends: _, ...cable }: Cable, bends: Bend[]): Cable => ({ ...cable, ...(bends.length && { bends }) })
 
 /** Groups parts that look the same: same shape, same colour. */
 export const alike = (parts: PlacedPart[]): PlacedPart[][] => [...Map.groupBy(parts, (p) => `${p.part} ${p.color ?? ''}`).values()]
@@ -130,6 +143,7 @@ export function parseProject(text: string): Project {
     project.cables = data.cables.map((c: any): Cable => {
       if (!Number.isSafeInteger(c?.id) || c.id <= 0 || all.has(c.id) || !Array.isArray(c.ends) || c.ends.length !== 2) throw broken
       if (c.rope === undefined ? c.size !== undefined && !LENGTHS.includes(c.size) : !tieOf(c.rope) || c.size !== undefined) throw broken
+      if (c.bends !== undefined && (c.rope || !Array.isArray(c.bends) || !c.bends.every((b: any) => partOf.has(b?.part) && numbers(b.at, 3)))) throw broken
       all.add(c.id)
       const ends = c.ends.map((end: any): PortRef => {
         const key = `${c.rope ? 'rope ' : ''}${end?.part} ${end?.port}`
@@ -137,7 +151,7 @@ export function parseProject(text: string): Project {
         taken.add(key)
         return { part: end.part, port: end.port }
       })
-      return { id: c.id, ends, ...(c.size && { size: c.size }), ...(c.rope && { rope: c.rope }) }
+      return bend({ id: c.id, ends, ...(c.size && { size: c.size }), ...(c.rope && { rope: c.rope }) }, (c.bends ?? []).map(({ part, at }: Bend) => ({ part, at })))
     })
   }
   if (data.steps === undefined) return project

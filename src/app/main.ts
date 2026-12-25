@@ -1,8 +1,8 @@
 import { openAnchors, tieOf } from '../core/anchors.ts'
-import { addLengths, CABLE, fitCables, layCables, LENGTHS, openPorts, samePort } from '../core/cables.ts'
+import { addLengths, bendAt, CABLE, endAt, fitCables, grabAt, layCables, LENGTHS, openingsIn, openPorts, samePort, waysOf } from '../core/cables.ts'
 import { isWords, language, partName, searchWords, setLanguage, t, type Language } from '../core/language.ts'
 import type { Part, PartListing } from '../core/part.ts'
-import { commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo, type Cable, type Camera, type History, type PlacedPart, type PortRef, type Pose, type Project, type Step } from '../core/project.ts'
+import { bend, commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo, type Bend, type Cable, type Camera, type History, type PlacedPart, type PortRef, type Pose, type Project, type Step } from '../core/project.ts'
 import { HALF_PITCH } from '../core/shape.ts'
 import { findJoints, follow, inWorld, joinedTo, pullOff, rowEnds } from '../core/snap.ts'
 import { add, compose, NO_TURN, times, turn, type Vec3 } from '../core/vec.ts'
@@ -69,7 +69,9 @@ let carry: Carry | null = null
 /** The part picked in the palette, while its shape loads. */
 let wanted: string | null = null
 /** While cables are being plugged in or ropes tied: which, the port the next one starts from, and the one being pointed at. */
-let wiring: { part: string; from: PortRef | null; over: PortRef | null } | null = null
+let wiring: { part: string; from: PortRef | null; over: PortRef | null; moving?: Cable } | null = null
+/** The cable being dragged: what it does before and after the spot that is held, and where that spot is now. */
+let pull: (ReturnType<typeof grabAt> & { cable: Cable; spot: Vec3; to: Bend | null; opening: Vec3 | null }) | null = null
 let copied: PlacedPart[] = []
 /** The robot as it falls, once gravity has started. */
 let fall: Fall | null = null
@@ -112,33 +114,41 @@ function render() {
   const held = carry ? carriedParts(carry) : []
   const turned = carry?.turned ?? []
   const parts = putParts(history.present, [...held, ...turned]).parts
-  const cables = [...(history.present.cables ?? [])]
-  const outlined = new Set(carry ? held.map((p) => p.id) : selected)
   const spots = wiring ? freePorts() : []
-  const over = spots.find((s) => wiring?.over && samePort(s, wiring.over))
+  const over = wiring && spots.find((s) => wiring?.over && samePort(s, wiring.over))
+  const cables = pull ? pulledCables() : otherCables()
+  const outlined = new Set(carry ? held.map((p) => p.id) : selected)
   if (wiring?.from && over) {
-    const id = nextId(history.present)
+    const id = wiring.moving?.id ?? nextId(history.present)
     cables.push(cableTo(id, over)) // how it would look
     outlined.add(id)
-  }
+  } else if (wiring?.moving) cables.push(wiring.moving)
   const start = wiring?.from && freePorts([], null).find((s) => samePort(s, wiring!.from!))
-  view.showPorts(spots.map((s) => s.at))
-  view.show([...parts, ...layCables(cables, parts, history.present.parts, library)], outlined, carry?.snappedAt ?? over?.at ?? start?.at ?? null, [], new Set(turned.map((p) => p.id)))
+  view.showPorts(pull ? pullTargets().map((o) => o.top) : spots.map((s) => s.at))
+  view.show([...parts, ...layCables(cables, parts, history.present.parts, library)], outlined, carry?.snappedAt ?? over?.at ?? start?.at ?? pull?.opening ?? null, [], new Set(turned.map((p) => p.id)))
 
   const nothing = !selectedParts().length && !carry
   button('copy').disabled = !selectedParts().length || !!carry
   button('delete').disabled = !selected.size && !carry
   for (const id of ['rotate', 'tip', 'roll', 'color']) button(id).disabled = nothing
   if (nothing) get('colors').hidePopover()
-  const cableHint = showLength()
-  const taken = wanted ?? (wiring ? wiring.part : carry?.kind === 'new' ? carry.lead.part : null)
+  const cableHint = pull
+    ? pullTargets().length
+      ? t('Let go where the cable should pass. Let go at a dot to put it through a Cable Anchor. Esc cancel.')
+      : t('Let go where the cable should pass. Esc cancel.')
+    : wiring?.moving
+      ? spots.length > 1 // its own is one of them
+        ? t('Let go at the port to plug this end into. Esc cancel.')
+        : t('There is no other free port for this end. Esc cancel.')
+      : showLength()
+  const taken = wanted ?? (wiring && !wiring.moving ? wiring.part : carry?.kind === 'new' ? carry.lead.part : null)
   palette.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false')
   if (taken) palette.querySelector(`[data-part="${taken}"]`)!.setAttribute('aria-pressed', 'true')
 
   const tie = wiring && tieOf(wiring.part)
   const hint = tie
     ? tieHint(tie, !!wiring!.from, spots.length > 0)
-    : wiring
+    : wiring && !wiring.moving
     ? !spots.length
       ? wiring.from
         ? t('Nothing to connect it to. A cable goes between the Robot Brain and a motor or sensor. Esc stop.')
@@ -185,6 +195,7 @@ function tieHint(tie: NonNullable<ReturnType<typeof tieOf>>, hasStart: boolean, 
 function showLength(): string {
   const cable = pickedCable()
   lengthPicker.hidden = !cable || !!cable.rope
+  button('auto-path').hidden = !cable?.bends
   const unplug = t('Press Delete to unplug this cable.')
   if (!cable) return unplug
   const { parts } = history.present
@@ -202,7 +213,7 @@ function showLength(): string {
   )
   lengthPicker.value = String(cable.size ?? '')
   const needs = fits.get(cable.id)?.needs
-  return `${cableTrouble(cable, history.present, fits, library) || (needs ? t('This cable must be at least {0} mm long.', needs) : '')} ${unplug}`.trim()
+  return `${cableTrouble(cable, history.present, fits, library) || (needs ? t('This cable must be at least {0} mm long.', needs) : '')} ${t('Drag the cable or its ends.')} ${unplug}`.trim()
 }
 
 // ---- Saving
@@ -335,7 +346,7 @@ async function openProject(text: string | Promise<string>, name: () => string) {
 // ---- Editing
 
 /** The cable that is picked, if nothing else is. */
-const pickedCable = () => (selected.size === 1 && !carry && !wiring ? history.present.cables?.find((c) => selected.has(c.id)) : undefined)
+const pickedCable = () => (selected.size === 1 && !carry && !wiring && !pull ? history.present.cables?.find((c) => selected.has(c.id)) : undefined)
 const selectedParts = () => history.present.parts.filter((p) => selected.has(p.id))
 
 /** The selected parts and everything joined to them. Moving and turning work on this, so joints never come apart by accident. */
@@ -362,9 +373,14 @@ function aim() {
 
 /** Lets go of the held parts, keeping them where they are or putting everything back. */
 function drop(keep: boolean) {
-  if (press) press.row = null
+  if (press) press.row = press.cable = null
   wanted = null
   wiring = null
+  if (pull) {
+    const cables = pulledCables()
+    pull = null
+    return keep ? change({ ...history.present, cables }) : render()
+  }
   if (!carry) return render()
   const done = carry
   carry = null
@@ -410,14 +426,20 @@ async function takeNew(part: string) {
 
 // ---- Cables
 
+/** All cables but the one whose plug is being moved. */
+const otherCables = () => (history.present.cables ?? []).filter((c) => c !== wiring?.moving)
+
 /** Where the held cable, rope, belt or band can go. */
-function freePorts(cables = history.present.cables ?? [], from = wiring!.from) {
+function freePorts(cables = otherCables(), from = wiring!.from) {
   const { parts } = history.present
   return tieOf(wiring!.part) ? openAnchors(parts, cables, from, library.get(wiring!.part)!, library) : openPorts(parts, cables, from)
 }
 
 /** What is held, from where it starts to its other end. */
-const cableTo = (id: number, { part, port }: PortRef): Cable => ({ id, ends: [wiring!.from!, { part, port }], ...(tieOf(wiring!.part) && { rope: wiring!.part }) })
+const cableTo = (id: number, { part, port }: PortRef): Cable =>
+  wiring!.moving
+    ? { ...wiring!.moving, ends: wiring!.moving.ends.map((end) => (samePort(end, wiring!.from!) ? end : { part, port })) as Cable['ends'] }
+    : { id, ends: [wiring!.from!, { part, port }], ...(tieOf(wiring!.part) && { rope: wiring!.part }) }
 
 /** Finds the port at the pointer: the nearest one on screen. One behind something has to be pointed at more exactly. */
 function aimCable() {
@@ -448,12 +470,66 @@ function nextPort(by: 1 | -1) {
 
 /** Plugs the cable in where it is aimed. After the second end, the next cable is ready to go. */
 function plugIn() {
-  const { part, from, over } = wiring!
+  const { part, from, over, moving } = wiring!
   if (!over) return
+  if (moving) {
+    const cables = [...otherCables(), cableTo(moving.id, over)]
+    const isSame = moving.ends.some((end) => samePort(end, over))
+    wiring = null
+    return isSame ? render() : change({ ...history.present, cables })
+  }
   const next = from && cableTo(nextId(history.present), over)
   wiring = { part, from: from ? null : { part: over.part, port: over.port }, over: null }
   if (!next) return render()
   change({ ...history.present, cables: [...(history.present.cables ?? []), next] })
+}
+
+// ---- Dragging a cable
+
+/** How far the middle of a cable stays from the surface it is dragged over. */
+const OFF_SURFACE = 4
+
+/** Takes hold of a cable: of its plug near an end, or else of the cord. */
+function startPull(id: number, at: Vec3) {
+  const { parts, cables = [] } = history.present
+  const cable = cables.find((c) => c.id === id)!
+  const way = waysOf(cables, parts, library).get(id)!
+  const end = endAt(way, at)
+  selected = new Set([id])
+  if (end === null) pull = { ...grabAt(cable, way, at, parts), cable, spot: at, to: null, opening: null }
+  else wiring = { part: CABLE, from: cable.ends[1 - end], over: null, moving: cable }
+}
+
+/** All cables, with the one being dragged as it is now. It comes last, so that the others needn't be worked out again. */
+function pulledCables(): Cable[] {
+  const { cable, before, to, after } = pull!
+  return [...history.present.cables!.filter((c) => c !== cable), bend(cable, [...before, ...(to ? [to] : []), ...after])]
+}
+
+/** The openings that the dragged cable doesn't go through elsewhere. */
+const pullTargets = () => openingsIn(history.present.parts).filter((o) => ![...pull!.before, ...pull!.after].some((b) => b.part === o.part))
+
+/** Puts the held spot in an opening near the pointer, or else on the surface under it, or else in the air. */
+function aimPull() {
+  const { parts, cables = [] } = history.present
+  const hit = view.pick(pointer.x, pointer.y, new Set(cables.map((c) => c.id)))
+  const near = pullTargets()
+    .map((opening) => {
+      const { x, y, visible } = view.project(opening.top)
+      return { opening, off: opening.part === hit?.id ? 0 : visible ? Math.hypot(x - pointer.x, y - pointer.y) : Infinity }
+    })
+    .filter(({ off }) => off < SNAP_DISTANCE)
+    .sort((a, b) => a.off - b.off)
+  const found = near.find(({ opening, off }) => off < HIDDEN_SNAP_DISTANCE || view.canSee(opening.top, 1, new Set()))?.opening
+  pull!.spot = found?.spot ?? (hit ? add(hit.at, hit.out, OFF_SURFACE) : view.asDeepAs(pointer.x, pointer.y, pull!.spot))
+  pull!.opening = found?.top ?? null
+  pull!.to = found ? { part: found.part, at: found.at } : bendAt(pull!.spot, parts.find((p) => p.id === (hit?.id ?? pull!.end))!)
+  render()
+}
+
+function resetPath() {
+  const picked = pickedCable()!
+  change({ ...history.present, cables: history.present.cables!.map((c) => (c === picked ? bend(c, []) : c)) })
 }
 
 // ---- Copying, turning and removing
@@ -492,6 +568,7 @@ function tipParts(fine: boolean) {
 }
 
 function remove() {
+  if (pull || wiring?.moving) return drop(false)
   if (carry && carry.kind !== 'move') return drop(false)
   carry = null
   if (selected.size) change(removeParts(history.present, selected))
@@ -580,10 +657,10 @@ const showAll = () => {
 
 type Hit = ReturnType<typeof view.pick>
 /**
- * `hit` is what was under the pointer, and `part` the same if it can be dragged. Cables can't.
+ * `hit` is what was under the pointer, and `part` or `cable` the same if that can be dragged. Ropes, belts and bands can't.
  * `row` is where the held part was, if dragging lays a row of it. With `around`, the row follows the sprocket it starts on.
  */
-let press: { x: number; y: number; hit: Hit; part: Hit; row: Pose | null; around: boolean; moved: boolean } | null = null
+let press: { x: number; y: number; hit: Hit; part: Hit; cable: Hit; row: Pose | null; around: boolean; moved: boolean } | null = null
 
 /** What the last press selected. Nothing if it was a drag or placed something, which browsers also count towards a double click. */
 let clicked: number | undefined
@@ -611,11 +688,11 @@ canvas.addEventListener(
     clicked = undefined
     if (e.button !== 0) return
     const hit = carry || wiring || mode !== 'build' ? null : view.pick(pointer.x, pointer.y)
-    const isCable = history.present.cables?.some((c) => c.id === hit?.id)
+    const cable = history.present.cables?.find((c) => c.id === hit?.id)
     if (canStretch()) aim()
-    press = { ...pointer, hit, part: isCable ? null : hit, row: canStretch() ? carry!.pose : null, around: e.shiftKey, moved: false }
-    // Dragging a part moves it or lays a row of it. Dragging anywhere else turns the camera.
-    view.controls.enabled = !press.part && !press.row
+    press = { ...pointer, hit, part: cable ? null : hit, cable: cable && !cable.rope ? hit : null, row: canStretch() ? carry!.pose : null, around: e.shiftKey, moved: false }
+    // Dragging a part moves it or lays a row of it, and dragging a cable pulls it. Dragging anywhere else turns the camera.
+    view.controls.enabled = !press.part && !press.cable && !press.row
     if (!view.controls.enabled) canvas.setPointerCapture(e.pointerId) // so letting go outside the view still counts
   },
   { capture: true },
@@ -632,8 +709,10 @@ canvas.addEventListener('pointermove', (e) => {
     const parts = !e.shiftKey ? selectedPiece() : selected.size > 1 ? selectedParts() : pulledParts(id, press)
     pickUp('move', parts, parts.find((p) => p.id === id)!, at)
   }
+  if (press?.moved && press.cable && !pull && !wiring) startPull(press.cable.id, press.cable.at)
+  if (pull) return aimPull()
   if (carry && (!press || press.part || (press.row && press.moved))) aim()
-  if (wiring && !press) aimCable()
+  if (wiring && (!press || wiring.moving)) aimCable()
 })
 
 canvas.addEventListener('pointerup', (e) => {
@@ -641,10 +720,12 @@ canvas.addEventListener('pointerup', (e) => {
   const done = press
   press = null
   view.controls.enabled = true
-  if (e.button !== 0 || !done) return
+  if (e.button !== 0 || !done) return pull || wiring?.moving ? drop(false) : undefined
+  if (pull) return drop(true)
   if (carry?.kind === 'move' || (done.row && done.moved)) return drop(true)
   if (wiring) {
     aimCable()
+    if (wiring.moving) return wiring.over ? plugIn() : drop(false)
     return done.moved ? undefined : plugIn()
   }
   if (done.moved) return aim() // the camera turned, so the held part has moved on screen
@@ -671,7 +752,7 @@ canvas.addEventListener('pointercancel', () => {
   if (press?.row) carry!.parts = [carry!.lead]
   press = null
   view.controls.enabled = true
-  if (carry?.kind === 'move') drop(false)
+  if (carry?.kind === 'move' || pull || wiring?.moving) drop(false)
 })
 
 // ---- Keys and buttons
@@ -712,7 +793,7 @@ window.addEventListener('keydown', (e) => {
   const up: Vec3 = [0, 1, 0]
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
   const plain: Record<string, () => void> = {
-    Escape: () => (carry || wanted || wiring ? drop(false) : ((selected = new Set()), render())),
+    Escape: () => (carry || wanted || wiring || pull ? drop(false) : ((selected = new Set()), render())),
     Delete: remove,
     Backspace: remove,
     r: () => rotateParts(up, e.shiftKey),
@@ -787,6 +868,7 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
   roll: (e) => rotateParts(view.screenAxes().forward, e.shiftKey),
   original: () => paint(),
   delete: remove,
+  'auto-path': resetPath,
   fit: showAll,
   build: () => setMode('build'),
   plan: () => setMode('steps'),
@@ -963,5 +1045,10 @@ if (import.meta.env.DEV) {
     const placed = history.present.parts.filter((p) => p.id === part)
     return view.project(openPorts(placed, [], null)[port].at)
   }
-  Object.assign(window, { studio: { locate, locatePort, library, project: () => history.present, joints: () => findJoints(history.present.parts, library), steps: steps.look, faded: () => [...view.blocking()] } })
+  /** Where a cable is on screen, from 0 at its first end to 1 at the other. */
+  const locateCable = (id: number, along: number) => {
+    const way = waysOf(history.present.cables, history.present.parts, library).get(id)!
+    return view.project(way[Math.round(along * (way.length - 1))])
+  }
+  Object.assign(window, { studio: { locate, locatePort, locateCable, library, project: () => history.present, joints: () => findJoints(history.present.parts, library), steps: steps.look, faded: () => [...view.blocking()] } })
 }

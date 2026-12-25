@@ -1,11 +1,11 @@
 import { anchorAt } from './anchors.ts'
 import { around, loopOf, snagOf, wrap, type Snag } from './loops.ts'
 import type { Part } from './part.ts'
-import type { Cable, PlacedPart, PortRef, Pose, Step } from './project.ts'
+import type { Bend, Cable, PlacedPart, PortRef, Pose, Step } from './project.ts'
 import { CORD_RADIUS, hangRope, isRope, RING, ropeLength, type Anchor } from './ropes.ts'
-import { createRouter, goThrough, TIGHTEST, tightest, type Router } from './route.ts'
+import { createRouter, goThrough, TIGHTEST, tightest, type Router, type Stop } from './route.ts'
 import { addedIn, builtBy } from './steps.ts'
-import { add, anySide, cross, dot, distance, flatten, length, NO_TURN, rotate, times, turn, unit, type Vec3 } from './vec.ts'
+import { add, anySide, cross, dot, distance, flatten, inverse, length, NO_TURN, rotate, tidy, times, turn, unit, type Vec3 } from './vec.ts'
 
 /** VEX's model of a cable. Its plugs are used as they are, but its cord is stiff, so that is drawn anew for each cable. */
 export const CABLE = '228-2780'
@@ -38,6 +38,66 @@ const PORTS: Record<string, Port[]> = {
   '228-7722-000': [port([13.1, 13.35, -17.05], RIGHT, FRONT)], // Pneumatic Control Unit
 }
 export const portsOf = (part: string): Port[] => PORTS[part] ?? []
+
+/** The middle of the opening in parts that hold a cable against what they are on, the way through, and the outside of what closes it. Measured in the CAD. */
+const OPENINGS: Record<string, Required<Stop> & { top: Vec3 }> = {
+  '228-2500-158': { at: [0, 0.1, 0], along: FRONT, top: [0, 6.5, 0] }, // Cable Anchor
+}
+
+/** Where a cable can be pulled into a part that holds it. `spot` is in the opening, and `top` on the outside, where it can be seen. */
+export const openingsIn = (parts: PlacedPart[]): (Bend & { spot: Vec3; top: Vec3 })[] =>
+  parts.flatMap((p) => {
+    const opening = OPENINGS[p.part]
+    if (!opening) return []
+    const [spot, top] = [opening.at, opening.top].map((at) => add(p.position, rotate(p.rotation, at)))
+    return [{ part: p.id, at: opening.at, spot, top }]
+  })
+
+/** A spot in space, tied to a part. */
+export const bendAt = (spot: Vec3, { id, position, rotation }: PlacedPart): Bend => ({ part: id, at: tidy(rotate(inverse(rotation), add(spot, position, -1))) })
+
+/** Grabbing a cable this close to a spot it was pulled to takes that spot along. */
+const GRAB = 12
+
+/** What a cable does on either side of the point where it is grabbed: the bends it keeps, and which part the nearest end is plugged into. */
+export function grabAt({ bends = [], ends }: Cable, route: Vec3[], at: Vec3, parts: PlacedPart[]) {
+  const nearest = (p: Vec3) => route.reduce((best, q, i) => (distance(p, q) < distance(p, route[best]) ? i : best), 0)
+  const here = nearest(at)
+  const byId = new Map(parts.map((p) => [p.id, p]))
+  const kept = bends.flatMap((bend) => {
+    const { position, rotation } = byId.get(bend.part)!
+    const spot = add(position, rotate(rotation, bend.at))
+    return distance(spot, at) > GRAB ? [{ bend, isBefore: nearest(spot) < here }] : []
+  })
+  const [before, after] = [true, false].map((is) => kept.filter((k) => k.isBefore === is).map((k) => k.bend))
+  return { before, after, end: ends[here < route.length / 2 ? 0 : 1].part }
+}
+
+/** Grabbing a cable this close to a port takes hold of its plug. The plug itself is out of sight in the port. */
+const HANDLE = 25
+
+/** Which end of a cable is grabbed at this point, if any. */
+export function endAt(route: Vec3[], at: Vec3): 0 | 1 | null {
+  const [first, last] = [distance(at, route[0]), distance(at, route.at(-1)!)]
+  return Math.min(first, last) > HANDLE ? null : first <= last ? 0 : 1
+}
+
+/** Cables that share an opening lie this far apart, which is as thick as they are. */
+const BESIDE = 2.4
+
+/** The places a cable has to pass, in world space. */
+function stopsOf(cable: Cable, cables: Cable[], parts: Map<number, PlacedPart>): Stop[] {
+  return (cable.bends ?? []).flatMap(({ part, at }): Stop[] => {
+    const placed = parts.get(part)
+    if (!placed) return []
+    const { position, rotation } = placed
+    const opening = OPENINGS[placed.part]
+    if (!opening || distance(opening.at, at) > 0.01) return [{ at: add(position, rotate(rotation, at)) }]
+    const sharing = cables.filter((c) => c.bends?.some((b) => b.part === part && distance(opening.at, b.at) <= 0.01))
+    const own = add(at, cross(UP, opening.along), (sharing.indexOf(cable) - (sharing.length - 1) / 2) * BESIDE)
+    return [{ at: add(position, rotate(rotation, own)), along: rotate(rotation, opening.along) }]
+  })
+}
 
 const inWorld = ({ at, out, up }: Port, { position, rotation }: Pose): Port => ({
   at: add(position, rotate(rotation, at)),
@@ -141,12 +201,12 @@ function curveOf(ends: [Port, Port]): Vec3[] {
 /** This close to a plug, the cord always touches the part that the port is in. */
 const AT_PLUG = 9
 
-/** A smooth way that goes around whatever is in between. */
-function routeOf(ends: [Port, Port], router: Router): Vec3[] {
+/** A smooth way that goes past the stops and around whatever is in between. */
+function routeOf(ends: [Port, Port], stops: Stop[], router: Router): Vec3[] {
   const [a, b] = ends.map((end) => along(end, SMART.exit))
   const curve = curveOf(ends)
-  const isClear = router.isClear(curve.filter((p) => distance(p, a) > AT_PLUG && distance(p, b) > AT_PLUG))
-  const route = isClear && tightest(curve) > TIGHTEST ? curve : router.find(a, ends[0].out, b, ends[1].out)
+  const isClear = !stops.length && router.isClear(curve.filter((p) => distance(p, a) > AT_PLUG && distance(p, b) > AT_PLUG))
+  const route = isClear && tightest(curve) > TIGHTEST ? curve : router.find(a, ends[0].out, b, ends[1].out, stops)
   router.lay(route)
   return route
 }
@@ -221,6 +281,9 @@ function ringsFor(cable: Cable, route: Vec3[], parts: Map<number, PlacedPart>, l
 }
 
 interface Route {
+  /** Where its ends are. No other cable has the same. */
+  ends: string
+  /** Everything its way depends on, apart from the parts around it. */
   key: string
   route: Vec3[]
   /** Whether it goes through a part, once that has been looked at. */
@@ -235,7 +298,9 @@ function routesIn(model: PlacedPart[], cables: Cable[], library: Map<string, Par
   const byId = new Map(model.map((p) => [p.id, p]))
   const wanted = cables.flatMap((c) => {
     const ports = c.rope ? null : portsFor(c, byId, library)
-    return ports ? [{ key: JSON.stringify(ports), ports }] : []
+    if (!ports) return []
+    const stops = stopsOf(c, cables, byId)
+    return [{ ends: JSON.stringify(ports), key: JSON.stringify([ports, stops]), ports, stops }]
   })
   if (!wanted.length) return new Map()
   const known = laid.get(model) ?? { router: createRouter(model, library), routes: [] }
@@ -246,8 +311,8 @@ function routesIn(model: PlacedPart[], cables: Cable[], library: Map<string, Par
     known.router.clear()
     for (const { route } of known.routes) known.router.lay(route)
   }
-  for (const { key, ports } of wanted.slice(known.routes.length)) known.routes.push({ key, route: routeOf(ports, known.router) })
-  return new Map(known.routes.map((r) => [r.key, r]))
+  for (const { ends, key, ports, stops } of wanted.slice(known.routes.length)) known.routes.push({ ends, key, route: routeOf(ports, stops, known.router) })
+  return new Map(known.routes.map((r) => [r.ends, r]))
 }
 
 /**
