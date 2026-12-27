@@ -66,8 +66,15 @@ export class Studio {
     for (const key of keys) await this.page.keyboard.press(key)
   }
 
-  /** Turns the camera by dragging with the right button, which works even over parts. */
+  /** Turns the camera by dragging with Shift and the right button, which works even over parts. */
   async orbit(right: number, down: number) {
+    await this.page.keyboard.down('Shift')
+    await this.pan(right, down)
+    await this.page.keyboard.up('Shift')
+  }
+
+  /** Moves the camera sideways by dragging with the right button, as a two-finger click and drag on a trackpad does. */
+  async pan(right: number, down: number) {
     const box = (await this.page.locator('#view').boundingBox())!
     const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
     await this.page.mouse.move(x, y)

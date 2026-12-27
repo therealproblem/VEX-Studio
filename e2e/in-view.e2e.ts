@@ -75,6 +75,18 @@ test('what is in view stays there when the style changes', async ({ page }) => {
   }
 })
 
+test('a two-finger click and drag moves the view along, and no parts', async ({ page }) => {
+  const app = await open(page, [{ id: 1, part: PLATE, position: [0, 76.2, 0], rotation: UPRIGHT }])
+  await pick(page, 'instructions') // drawn flat, so near and far move alike
+  const before = await app.project()
+  const spot = () => page.evaluate(() => studio.locate(1, 0))
+  const from = await spot()
+  await app.pan(150, 100)
+  const to = await spot()
+  expect([to.x - from.x, to.y - from.y].map(Math.round)).toEqual([150, 100])
+  expect(await app.project()).toEqual(before)
+})
+
 test('leaving the manual before it is drawn leaves the view alone', async ({ page }) => {
   let goOn = () => {}
   const isBack = new Promise<void>((resolve) => (goOn = resolve))

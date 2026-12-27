@@ -160,7 +160,7 @@ function render() {
     ? canStretch()
       ? carry.lean
         ? t('Click to place, drag for a row, Shift-drag around the sprocket. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
-        : t('Click to place one, or drag to lay a row. Right-drag to look around. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
+        : t('Click to place, drag for a row, Shift-right-drag to look around. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
       : t('Click to place. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
     : !nothing
       ? t('Drag to move (Shift splits), double-click for all joined. Arrow keys nudge, E up, Q down, R, T, Y turn.')

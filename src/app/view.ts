@@ -90,7 +90,8 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   const camera = new THREE.PerspectiveCamera(40, 1, 1, 100_000)
   camera.position.copy(SIDES[0].from)
   const controls = new OrbitControls(camera, canvas)
-  controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
+  // A two-finger click on a trackpad is the right button. With Shift, panning becomes turning, which works even over parts.
+  controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN }
 
   /** Draws one frame soon, only when something changed, so an idle page costs nothing. */
   const { draw, flatten } = createDrawing(renderer)
