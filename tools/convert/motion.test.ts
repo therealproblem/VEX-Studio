@@ -34,7 +34,7 @@ function run(motion: Motion, frames: number, axis: Vec3, holdAt: (frame: number)
   return (id: number) => turned.get(id)!
 }
 
-/** How much further apart any two joined parts are than they were built. Around a sprocket the links of a chain come and go. */
+/** How much further apart any two joined parts are than they were built. The links of a chain come to a sprocket and go again. */
 function widest(parts: PlacedPart[], now: PlacedPart[], library: Map<string, Part>) {
   const spots = (list: PlacedPart[]) => {
     const byId = new Map(list.map((p) => [p.id, p]))
@@ -115,7 +115,7 @@ describe.skipIf(!existsSync(folder))('motion', () => {
     const at = motion.spotIn(5, add(middle, [0, 12, 0]))
     run(motion, 24, Z, (frame) => ({ id: 5, at, to: add(middle, rotate(turn(Z, (frame * 5 * Math.PI) / 180), [0, 12, 0])) }))
     expect(distance(motion.parts()[0].position, flap.position)).toBeGreaterThan(20)
-    expect(widest(all, motion.parts(), library)).toBeLessThan(0.2)
+    expect(widest(all, motion.parts(), library)).toBeLessThan(0.02)
   })
 
   test.each([1, 2])('a conveyor takes its slats along on two chains, with %i pins in each pad', (pins) => {
@@ -136,7 +136,7 @@ describe.skipIf(!existsSync(folder))('motion', () => {
     const at = motion.spotIn(5, add(middle, [0, 12, 0]))
     const by = run(motion, 24, Z, (frame) => ({ id: 5, at, to: add(middle, rotate(turn(Z, (frame * 5 * Math.PI) / 180), [0, 12, 0])) }))
     expect([5, 6, 1005, 1006].map((id) => Math.round(by(id)))).toEqual([120, 120, 120, 120])
-    expect(widest(parts, motion.parts(), library)).toBeLessThan(0.2)
+    expect(widest(parts, motion.parts(), library)).toBeLessThan(0.02)
     expect(motion.canMove(parts.find((p) => p.part === '228-2500-006')!.id)).toBe(false)
   })
 

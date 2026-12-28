@@ -12,8 +12,8 @@ const STEP = 1 / 120
 const TOUCHING = 0.3
 /** A chain link's bar, measured in the CAD. */
 const BAR = { radius: 1.6, half: 3.25 }
-/** Falling chain moves further in a step than it is thick, and would pass through itself. Its links look this far ahead for what they are about to hit. */
-const AHEAD = 10
+/** What falls moves further in a step than thin parts are thick, and would pass through them. So all bodies look this far ahead for what they are about to hit. */
+const AHEAD = 25
 /**
  * The solver leaves chain a little stretchy, and even a hundredth of a millimetre a link makes it hang visibly. So links
  * of a closed chain are a hair short and nearly weightless: chain that fits stays taut, and chain that is too long sags.
@@ -161,17 +161,15 @@ export async function startGravity(model: PlacedPart[], library: Map<string, Par
     const hasLink = members.some((p) => isLink(library.get(p.part)!))
     const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(...origin).setGravityScale(loops.has(i) ? TAUT.weight : 1))
     body.setAngularDamping(2) // or wheels rock, and tilted robots sway, for far too long
-    if (hasLink) {
-      body.setLinearDamping(0.25) // chain is so light that it would never stop swinging
-      body.setSoftCcdPrediction(AHEAD)
-    }
+    if (hasLink) body.setLinearDamping(0.25) // chain is so light that it would never stop swinging
+    body.setSoftCcdPrediction(AHEAD)
     // One shape for each kind of part is far faster than one for each part, and still puts the weight where it is.
     for (const [id, same] of Map.groupBy(members, (p) => p.part)) {
       const pieces = same.flatMap((p) =>
         solids.get(id)!.map((s) => ({ shape: s.shape, at: add(add(p.position, origin, -1), rotate(p.rotation, s.position)), turned: compose(p.rotation, s.rotation) })),
       )
       const shape = RAPIER.ColliderDesc.compound(pieces.map((s) => s.shape), pieces.map((s) => vector(s.at)), pieces.map((s) => quaternion(s.turned)))
-      world.createCollider(shape.setMass(massOf(library.get(id)!) * same.length).setFriction(hasLink ? 0.2 : 0.5).setCollisionGroups(TOUCHES.solid), body)
+      world.createCollider(shape.setMass(massOf(library.get(id)!) * same.length).setFriction(hasLink ? 0.2 : 0.5).setCollisionGroups(TOUCHES.solid).setSolverGroups(0), body)
     }
     const outline = members.flatMap((p) => hulls.get(p.part)!.corners.map((v) => add(add(p.position, origin, -1), rotate(p.rotation, v))))
     const feet = thin(wrap(outline, world).corners, APART.feet)
@@ -218,7 +216,7 @@ export async function startGravity(model: PlacedPart[], library: Map<string, Par
     })
   })
 
-  // A first step of no length finds what touches. Without it chain is pulled off its teeth before they are felt.
+  // A first step of no length finds what touches, and solids don't push yet. Without it chain is pulled off its teeth before they are felt.
   world.timestep = 1e-9
   world.step()
   world.timestep = STEP
@@ -238,6 +236,7 @@ export async function startGravity(model: PlacedPart[], library: Map<string, Par
   })
   const nowhere = vector([0, 0, 0])
   for (const [a, b] of overlapping.values()) world.createImpulseJoint(RAPIER.JointData.generic(nowhere, nowhere, vector([1, 0, 0]), 0 as JointAxesMask), a, b, true).setContactsEnabled(false)
+  world.forEachCollider((c) => c.setSolverGroups(0xffff_ffff)) // all others push from now on
 
   // Turning on its hinge stays as easy as it was.
   const inertia = held.map((body) => Math.max(...Object.values(body.principalInertia())))

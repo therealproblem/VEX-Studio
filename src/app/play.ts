@@ -4,6 +4,7 @@ import type { Part } from '../core/part.ts'
 import type { PlacedPart, Project } from '../core/project.ts'
 import { follow } from '../core/snap.ts'
 import { add, distance, NO_TURN, rotate, type Vec3 } from '../core/vec.ts'
+import type { Stance } from './fall.ts'
 
 export type Play = ReturnType<typeof startPlay>
 
@@ -34,19 +35,25 @@ export function startPlay(
     }),
   )
 
-  function partsNow(): PlacedPart[] {
+  function stance(): Stance {
     const now = motion.parts()
     /** Where a spot would be if it moved with a part. */
     const moved = (id: number, position: Vec3) => follow({ position, rotation: NO_TURN }, parts[indexOf.get(id)!], now[indexOf.get(id)!]).position
-    const cords = plugged.map((c) => {
+    const cords = plugged.map((c): [number, Vec3[]] => {
       const own = holds.get(c.id)!
       const between = (spot: Vec3, i: number) => {
         const [a, b] = [own.findLast((h) => h.i <= i)!, own.find((h) => h.i > i)]
         return b ? add(moved(a.part, spot), add(moved(b.part, spot), moved(a.part, spot), -1), (i - a.i) / (b.i - a.i)) : moved(a.part, spot)
       }
-      return layAlong(c, ways.get(c.id)!.map(between), now, library)
+      return [c.id, ways.get(c.id)!.map(between)]
     })
-    return [...now, ...cords, ...layCables(tied, now, all, library)]
+    return { parts: now, ways: new Map([...cords, ...waysOf(tied, now, library)]) }
+  }
+
+  function partsNow(): PlacedPart[] {
+    const { parts: now, ways } = stance()
+    const cords = cables.filter((c) => ways.has(c.id)).map((c) => layAlong(c, ways.get(c.id)!, now, library))
+    return [...now, ...cords, ...layCables(tied.filter((c) => !ways.has(c.id)), now, all, library)]
   }
 
   let hold: { id: number; at: Vec3; to: Vec3 } | null = null
@@ -74,6 +81,7 @@ export function startPlay(
   }
 
   return {
+    stance,
     parts: partsNow,
     canMove: motion.canMove,
     motors: motion.motors,

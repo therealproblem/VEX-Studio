@@ -1,5 +1,5 @@
 import { spanAlong } from './blocking.ts'
-import { TEETH } from './gears.ts'
+import { findMeshes, TEETH } from './gears.ts'
 import type { Part } from './part.ts'
 import type { PlacedPart } from './project.ts'
 import { HALF_PITCH } from './shape.ts'
@@ -53,8 +53,8 @@ export interface Hinge {
 
 // Lengths are millimetres and masses grams, so a torque of 1e9 is a newton metre.
 export const GRAVITY = 9810
-/** What it takes to turn a hinge. Judged by feel, not measured: a long beam on one pin droops and a short one stays up. */
-export const GRIP: Record<Hinge['kind'], number> = { shaft: 2e4, ball: 2e4, pin: 5e6, motor: 3e7, link: 0, slide: 0 }
+/** What it takes to turn a hinge. Judged by feel, not measured: a long beam on one pin droops and a short one stays up. Motors that are off never turn. */
+export const GRIP: Record<Hinge['kind'], number> = { shaft: 2e4, ball: 2e4, pin: 5e6, motor: Infinity, link: 0, slide: 0 }
 
 export interface Bodies {
   /** Parts that move as one. */
@@ -94,7 +94,7 @@ export function createGroups(ids: number[]) {
 
 /**
  * Sorts parts into bodies that move as one, and finds the hinges between them. When a robot is `held` instead of left to
- * its weight, every pin can turn, rails slide in their brackets, and what isn't joined to anything goes along with what it is in.
+ * its weight, every pin and motor can turn, rails slide in their brackets, and what isn't joined to anything goes along with what it is in.
  */
 export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHeld = false): Bodies {
   const byId = new Map(parts.map((p) => [p.id, p]))
@@ -125,7 +125,8 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHe
         weld(a, b)
       }
     } else if (hole.kind === 'hole') turns('shaft')
-    else if (hole.kind === 'socket' && byId.get(b)!.part === MOTOR) turns('motor')
+    // shortcut: a motor that is off holds its shaft, however much weighs on it. Upgrade by letting it slip above what a real one can hold.
+    else if (isHeld && hole.kind === 'socket' && byId.get(b)!.part === MOTOR) turns('motor')
     else if (hole.size === BALL) turns('ball')
     // A tread belt goes around more than one wheel, and each turns inside it.
     else if (hole.kind === 'tire' && connectorsOf(b).filter((c) => c.kind === 'tire').length > 1) turns('shaft')
@@ -165,14 +166,13 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHe
     const slides = [a, b].filter((h) => h.kind === 'slide').length
     return Math.abs(dot(a.axis, b.axis)) > 0.999 && (slides ? slides === 2 : distance(flatten(a.at[0], a.axis), flatten(b.at[0], a.axis)) < 0.3)
   }
+  const pairOf = (a: number, b: number) => [leadOf(a), leadOf(b)].sort((x, y) => x - y).join()
+  const meshes = isHeld ? [] : findMeshes(parts)
   let between = new Map<string, Turning[]>()
   function weldLocked() {
     for (let isDone = false; !isDone; ) {
       isDone = true
-      between = Map.groupBy(
-        turning.filter(({ a, b }) => leadOf(a) !== leadOf(b)),
-        ({ a, b }) => [leadOf(a), leadOf(b)].sort((x, y) => x - y).join(),
-      )
+      between = Map.groupBy(turning.filter(({ a, b }) => leadOf(a) !== leadOf(b)), ({ a, b }) => pairOf(a, b))
       for (const [first, ...rest] of between.values()) {
         if (rest.every((h) => isSameLine(first, h))) continue
         weld(first.a, first.b)
@@ -190,6 +190,12 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHe
           weld(one.a, two.to)
           isDone = false
         }
+      }
+      // Nor can two whose teeth mesh. So a motor that is off holds all it is geared to, one gear after the other.
+      for (const { between: [a, b] } of meshes) {
+        if (leadOf(a) === leadOf(b) || !between.has(pairOf(a, b))) continue
+        weld(a, b)
+        isDone = false
       }
     }
   }
@@ -217,7 +223,7 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHe
     return false
   }
   weldLocked()
-  while (isHeld && shareLine()) weldLocked()
+  while (shareLine()) weldLocked()
   // A pin holds what hangs from it if its weight can't turn it. Many small bodies would only shake, and take longer.
   // shortcut: something loose that lands on such a part can't turn it either. Upgrade by looking again when bodies touch.
   const pulls = parts.map((p) => {

@@ -96,12 +96,13 @@ function lineOf(a: Teeth, b: Teeth): Pose {
   return { position: a.at, rotation: compose(turn(a.axis, angleBetween(rotate(flat, [1, 0, 0]), add(b.at, a.at, -1), a.axis)), flat) }
 }
 
-/** A place part of the way from one to another that is close to it. */
-function partWay(from: Pose, to: Pose, share: number): Pose {
-  const [x, y, z, w] = compose(to.rotation, inverse(from.rotation))
-  const size = Math.hypot(x, y, z)
-  const by = size ? turn([x / size, y / size, z / size], 2 * Math.atan(size / w) * share) : NO_TURN
-  return { position: add(from.position, add(to.position, from.position, -1), share), rotation: compose(by, from.rotation) }
+/** Where the bar of a chain link is, part of the way to the next one's place. On a sprocket it goes around that. */
+function partWay(from: Vec3, to: Vec3, share: number, wheels: Loop['wheels']): Vec3 {
+  const on = wheels.find(({ teeth: { at, axis, radius } }) => [from, to].every((bar) => Math.abs(length(flatten(add(bar, at, -1), axis)) - radius) < 0.3))
+  if (!on) return add(from, add(to, from, -1), share)
+  const { at, axis } = on.teeth
+  const [a, b] = [from, to].map((bar) => add(bar, at, -1))
+  return add(at, rotate(turn(axis, angleBetween(a, b, axis) * share), a))
 }
 
 export type Motion = ReturnType<typeof startMotion>
@@ -382,7 +383,7 @@ export function startMotion(parts: PlacedPart[], cables: Cable[], library: Map<s
     if (!links.length || !mesh) return []
     /** What goes along with a link: its body, and all that hangs on that. */
     const carried = (body: number) => bodies.flatMap((own, i) => (i === body || (leadOf(i) === leadOf(body) && leadOf(i) !== leadOf(mesh.between[0])) ? own : []))
-    return [{ links: links.map((id) => ({ link: byId.get(id)!, along: carried(bodyOf.get(id)!) })), mesh, way: wheels[0].way, start: lineOf(...mesh.teeth), at: meet(mesh).ends[0].phase, travel: 0 }]
+    return [{ links: links.map((id) => ({ link: byId.get(id)!, along: carried(bodyOf.get(id)!) })), wheels, mesh, way: wheels[0].way, start: lineOf(...mesh.teeth), at: meet(mesh).ends[0].phase, travel: 0 }]
   })
   const onChain = new Set(chains.flatMap(({ links }) => links.flatMap(({ along }) => along.map((p) => p.id))))
   function moveChains() {
@@ -485,12 +486,16 @@ export function startMotion(parts: PlacedPart[], cables: Cable[], library: Map<s
     /** Where all parts are now, in the order they came. */
     parts(): PlacedPart[] {
       const now = new Map(bodies.flatMap((body, i) => body.map((p) => [p.id, follow(p, { position: middles[i], rotation: NO_TURN }, poses[i])])))
-      for (const { links, mesh, start, travel } of chains) {
+      for (const { links, wheels, mesh, start, travel } of chains) {
         const line = lineOf(...teethNow(mesh))
         const [whole, rest] = [Math.floor(travel), travel - Math.floor(travel)]
+        const from = (i: number) => links.at((i + whole) % links.length)!.link
+        const bars = links.map((_, i) => partWay(from(i).position, from(i + 1).position, rest, wheels))
         links.forEach(({ link, along }, i) => {
-          const [from, to] = [0, 1].map((k) => links.at((i + whole + k) % links.length)!.link)
-          for (const p of along) now.set(p.id, follow(follow(p, link, partWay(from, to, rest)), start, line))
+          // The other end of each is on the bar of the one before.
+          const [was, is] = [add(from(i).position, from(i - 1).position, -1), add(bars[i], bars.at(i - 1)!, -1)].map(unit)
+          const pose = { position: bars[i], rotation: compose(turnBetween(was, is), from(i).rotation) }
+          for (const p of along) now.set(p.id, follow(follow(p, link, pose), start, line))
         })
       }
       return parts.map((p) => now.get(p.id)!)

@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
 import { findBodies } from '../../src/core/bodies.ts'
 import { startGravity } from '../../src/core/gravity.ts'
+import { startMotion } from '../../src/core/motion.ts'
 import type { Part } from '../../src/core/part.ts'
 import { parseProject, type PlacedPart } from '../../src/core/project.ts'
 import { inWorld, join } from '../../src/core/snap.ts'
@@ -10,7 +11,7 @@ import { bigRobot } from '../big-robot.ts'
 
 // The VEX files stay off git, so these checks only run where the parts have been converted.
 const folder = 'vex-cad/parts'
-const read = (file: string) => parseProject(readFileSync(`e2e/${file}.json`, 'utf8')).parts
+const read = (file: string, from = 'e2e') => parseProject(readFileSync(`${from}/${file}.json`, 'utf8')).parts
 const raised = (parts: PlacedPart[], by: number) => parts.map((p): PlacedPart => ({ ...p, position: [p.position[0], p.position[1] + by, p.position[2]] }))
 
 const shapesOf = (parts: PlacedPart[]) =>
@@ -33,7 +34,7 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     const { at, areOne, isStill } = await letFall(raised(drivetrain, up))
     expect(isStill).toBe(true)
     const axles = drivetrain.filter((p) => !areOne(p.id, CHASSIS) && p.part === '228-2500-2238')
-    expect(axles).toHaveLength(4)
+    expect(axles).toHaveLength(2) // the other two are in motors, which hold them
     for (const p of [...axles, ...drivetrain.filter((p) => areOne(p.id, CHASSIS))]) {
       expect(Math.abs(at(p.id)[1] - p.position[1])).toBeLessThan(1)
       expect(Math.abs(distance(at(p.id), at(CHASSIS)) - distance(p.position, drivetrain.find((q) => q.id === CHASSIS)!.position))).toBeLessThan(0.5)
@@ -52,12 +53,34 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     for (const p of bigRobot().parts) expect(distance(at(p.id), p.position)).toBeLessThan(15)
   })
 
-  test('2,015 parts fall as one solid on four wheels, and hardly move', async () => {
+  test('2,015 parts fall as one solid with two loose wheels, and hardly move', async () => {
     const { parts } = bigRobot()
-    expect(findBodies(parts, shapesOf(parts)).bodies.map((b) => b.length).sort((a, b) => b - a)).toEqual([1999, 4, 4, 4, 4])
+    expect(findBodies(parts, shapesOf(parts)).bodies.map((b) => b.length).sort((a, b) => b - a)).toEqual([2007, 4, 4])
     const { at, isStill } = await letFall(parts, 3)
     expect(isStill).toBe(true)
     for (const p of parts) expect(distance(at(p.id), p.position)).toBeLessThan(5)
+  })
+
+  test.each([
+    ['clawbot', 159, 53],
+    ['clawbot-gen1', 210, 114],
+  ])('%s: the motor of the arm holds up its claw by the gears, and without it the arm sinks', async (robot, CLAW, MOTOR) => {
+    const parts = read(robot, 'src/demos')
+    const sinks = async (parts: PlacedPart[]) => {
+      const { at, isStill } = await letFall(parts, 3)
+      expect(isStill).toBe(true)
+      return parts.find((p) => p.id === CLAW)!.position[1] - at(CLAW)[1]
+    }
+    expect(Math.abs(await sinks(parts))).toBeLessThan(1)
+    expect(await sinks(parts.filter((p) => p.id !== MOTOR))).toBeGreaterThan(10)
+  })
+
+  // Falling parts are faster than a thin plate is thick for each step.
+  test.each([15, 60, 300, 1000])('a beam that falls %i mm lands on the plate below it', async (up) => {
+    const flat = turn([1, 0, 0], Math.PI / 2)
+    const [PLATE, BEAM] = ['228-2500-059', '228-2500-026']
+    const { at } = await letFall([{ id: 1, part: PLATE, position: [0, 3.175, 0], rotation: flat }, { id: 2, part: BEAM, position: [0, 9.525 + up, 0], rotation: flat }])
+    expect(Math.abs(at(2)[1] - 9.525)).toBeLessThan(1)
   })
 
   test('a pin holds a beam unless its weight can turn it', () => {
@@ -132,6 +155,16 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     expect(areOne(SHAFT, SPROCKET)).toBe(true)
     for (const down of sag(at)) expect(Math.abs(down)).toBeLessThan(3)
     for (const p of drive) expect(distance(at(p.id), p.position)).toBeLessThan(4)
+  })
+
+  test('chain that Motion left between two teeth stays on too', async () => {
+    const motion = startMotion(drive, [], shapesOf(drive))
+    const [WHEEL, middle] = [5, drive.find((p) => p.id === 5)!.position]
+    const top: Vec3 = [0, 12, 0]
+    motion.advance(1 / 60, { id: WHEEL, at: motion.spotIn(WHEEL, add(middle, top)), to: add(middle, rotate(turn([0, 0, 1], -Math.PI / 16), top)) })
+    const left = motion.parts()
+    const { at } = await letFall(left)
+    for (const p of left) expect(distance(at(p.id), p.position)).toBeLessThan(4)
   })
 
   test('chain that is too long sags', async () => {

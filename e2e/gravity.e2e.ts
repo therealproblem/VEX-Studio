@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
-import type { Project } from '../src/core/project.ts'
+import type { PlacedPart, Project } from '../src/core/project.ts'
+import { distance, type Vec3 } from '../src/core/vec.ts'
 import { Studio } from './studio.ts'
 
 test('gravity lets the robot fall, and building goes on where it was', async ({ page }, info) => {
@@ -72,5 +73,74 @@ test('gravity lets the robot fall, and building goes on where it was', async ({ 
   await page.mouse.up()
   await expect(gravity).toHaveAttribute('aria-pressed', 'true')
   expect(await studio.project()).toEqual(project)
+  expect(errors).toEqual([])
+})
+
+test('gravity goes on from how Motion left the robot, in the same view', async ({ page }, info) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  const studio = new Studio(page)
+  let letGo = () => {}
+  const isSeen = new Promise<void>((resolve) => (letGo = resolve))
+  await page.route(/\/core\/gravity/, async (route) => {
+    await isSeen
+    await route.continue()
+  })
+  await studio.open()
+  await page.locator('#file').setInputFiles('src/demos/clawbot.json')
+  await expect(page.locator('#message')).toContainText('Opened')
+  const { cables, ...project } = await studio.project()
+  /** How far any part is from where it was. */
+  const strayed = (from: PlacedPart[], to: PlacedPart[]) => Math.max(...project.parts.map(({ id }) => distance(...([from, to].map((list) => list.find((p) => p.id === id)!.position) as [Vec3, Vec3]))))
+  /** Where a spot of the robot as built is in the view, from its middle and for its height. Only the camera changes that. */
+  const aim = async (): Promise<Vec3> => {
+    const [{ x, y }, box] = [await studio.between(1, [-6.35, 6.35, 0], [6.35, 6.35, 0]), (await page.locator('#view').boundingBox())!]
+    return [(x - box.x - box.width / 2) / box.height, (y - box.y - box.height / 2) / box.height, 0]
+  }
+  /** Where the parts are once they lie still. */
+  const settled = async (from: PlacedPart[]) => {
+    await expect.poll(async () => strayed(from, await studio.moving()), { timeout: 15_000 }).toBeGreaterThan(0)
+    let last = await studio.moving()
+    await expect
+      .poll(async () => {
+        const before = last
+        await page.waitForTimeout(300)
+        return strayed(before, (last = await studio.moving()))
+      }, { timeout: 15_000 })
+      .toBe(0)
+    return last
+  }
+
+  // The arm by one of its beams, so that it reaches further out.
+  const [built, view] = [await studio.moving(), await aim()]
+  await studio.press('m')
+  const beam = await studio.between(63, [-6.35, 0, 0], [6.35, 0, 0])
+  await page.mouse.move(beam.x, beam.y)
+  await page.mouse.down()
+  await page.mouse.move(beam.x, beam.y + 100, { steps: 10 })
+  await expect.poll(async () => strayed(built, await studio.moving())).toBeGreaterThan(60)
+  await page.mouse.up()
+  await studio.orbit(120, 30)
+  const [left, turned] = [await settled(built), await aim()]
+  expect(distance(turned, view)).toBeGreaterThan(0.02)
+
+  // It stays like that while the engine loads, and the motor still holds the arm once there is weight on it.
+  await studio.press('g')
+  await expect(page.getByRole('button', { name: 'Gravity', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  expect(await studio.moving()).toEqual(left)
+  letGo()
+  const fallen = await settled(left)
+  await page.screenshot({ path: info.outputPath('arm-out.png') })
+  expect(strayed(left, fallen)).toBeLessThan(1)
+  expect(distance(await aim(), turned)).toBeLessThan(0.002)
+  for (const { id } of cables!.filter((c) => !c.rope)) expect(fallen.find((p) => p.id === id)!.part, `cable ${id}`).toBe(left.find((p) => p.id === id)!.part)
+
+  // Building goes on where it was, and gravity then starts from there.
+  await studio.press('Escape')
+  expect(await studio.moving()).toEqual(built)
+  expect(distance(await aim(), view)).toBeLessThan(0.002)
+  expect(await studio.project()).toEqual({ ...project, cables })
+  await studio.press('g')
+  expect(strayed(built, await settled(built))).toBeLessThan(1)
   expect(errors).toEqual([])
 })

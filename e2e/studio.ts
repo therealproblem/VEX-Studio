@@ -33,7 +33,7 @@ export class Studio {
   joints = () => this.page.evaluate(() => studio.joints())
   /** The parts that are faded because they are in the way. */
   faded = () => this.page.evaluate(() => studio.faded().sort((a, b) => a - b))
-  /** Where everything is now, while Motion is on. */
+  /** Where everything is now, also while Motion or Gravity is on. */
   moving = () => this.page.evaluate(() => studio.moving())
   /** All points of a part's shape, three numbers each. */
   shapeOf = (part: string) => this.page.evaluate((part) => [...studio.library.get(part)!.positions], part)

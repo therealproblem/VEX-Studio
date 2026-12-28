@@ -79,6 +79,8 @@ let copied: PlacedPart[] = []
 let fall: Fall | null = null
 /** The robot while it can be moved by hand and by its motors. */
 let play: Play | null = null
+/** The robot as Motion left it, if gravity goes on from there. */
+let left: Play | null = null
 let pointer = { x: 0, y: 0 }
 
 // ---- Drawing the current state
@@ -644,11 +646,11 @@ function pickMotor(by: 1 | -1) {
 }
 
 async function letGo() {
-  const model = history.present
+  const [model, start] = [history.present, left]
   try {
-    const next = await startFall(model, library, showMoving, giveUp)
+    const next = await startFall(model, library, showMoving, giveUp, start?.stance())
     // Gravity may have been turned off meanwhile, and even on again.
-    if (mode !== 'gravity' || fall || history.present !== model) next.stop()
+    if (mode !== 'gravity' || fall || history.present !== model || left !== start) next.stop()
     else fall = next
   } catch (error) {
     if (mode === 'gravity') giveUp(error) // not Motion, if that was turned on meanwhile
@@ -666,6 +668,7 @@ function setMode(next: typeof mode) {
   if (mode === 'manual') manual.close()
   fall?.stop()
   play?.stop()
+  left = next === 'gravity' ? play : null
   fall = play = null
   mode = next
   for (const e of document.querySelectorAll<HTMLElement>('[data-mode]')) e.hidden = !e.dataset.mode!.split(' ').includes(mode)
@@ -675,7 +678,7 @@ function setMode(next: typeof mode) {
   paintView()
   if (mode === 'steps') steps.open(history.present)
   if (mode === 'manual') manual.open(history.present)
-  if (mode === 'build' || isMoving()) {
+  if (mode === 'build' || (isMoving() && !left)) {
     view.setCamera(buildView!)
     view.keepInView(buildView!.spots) // the style may have changed meanwhile
   }
@@ -686,7 +689,7 @@ function setMode(next: typeof mode) {
 
 function wholeRobot() {
   const { parts, cables } = history.present
-  return (play ?? fall)?.parts() ?? [...parts, ...layCables(cables, parts, parts, library)]
+  return (play ?? fall ?? left)?.parts() ?? [...parts, ...layCables(cables, parts, parts, library)]
 }
 
 const showAll = () => {
@@ -1105,5 +1108,5 @@ if (import.meta.env.DEV) {
     const way = waysOf(history.present.cables, history.present.parts, library).get(id)!
     return view.project(way[Math.round(along * (way.length - 1))])
   }
-  Object.assign(window, { studio: { locate, locatePort, locateCable, library, project: () => history.present, joints: () => findJoints(history.present.parts, library), steps: steps.look, faded: () => [...view.blocking()], moving: () => play?.parts() } })
+  Object.assign(window, { studio: { locate, locatePort, locateCable, library, project: () => history.present, joints: () => findJoints(history.present.parts, library), steps: steps.look, faded: () => [...view.blocking()], moving: wholeRobot } })
 }
