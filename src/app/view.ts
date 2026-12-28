@@ -649,7 +649,9 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     paintAround(isDark)
     blocking = new Set()
     clearTimeout(search)
-    const drawing = await new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('The picture could not be drawn.'))), 'image/jpeg', 0.92))
+    // `toBlob` would wait until the page is idle, which can take Chrome 7 seconds.
+    const drawing = await (await fetch(canvas.toDataURL('image/jpeg', 0.92))).blob()
+    if (!drawing.size) throw new Error('The picture could not be drawn.')
     return { drawing, isBlocked: hidden.size > 0 }
   }
 
