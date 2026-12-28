@@ -19,6 +19,9 @@ export const flatten = (p: Vec3, axis: Vec3) => add(p, axis, -dot(p, axis))
 /** Any direction square to `axis`. The same axis always gives the same answer. */
 export const anySide = (axis: Vec3) => unit(flatten(Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], axis))
 
+/** How far around `axis` it is from one direction to another. */
+export const angleBetween = (from: Vec3, to: Vec3, axis: Vec3) => Math.atan2(dot(cross(from, to), axis), dot(from, to))
+
 export const NO_TURN: Quat = [0, 0, 0, 1]
 
 /** Rotation that does `second` after `first`, tidied so long editing sessions don't drift. */

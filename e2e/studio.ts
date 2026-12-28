@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import type { Connector } from '../src/core/connectors.ts'
 import type { Part } from '../src/core/part.ts'
-import type { Project } from '../src/core/project.ts'
+import type { PlacedPart, Project } from '../src/core/project.ts'
 import type { Joint } from '../src/core/snap.ts'
 import type { Vec3 } from '../src/core/vec.ts'
 
@@ -11,6 +11,7 @@ declare const studio: {
   project(): Project
   joints(): Joint[]
   faded(): number[]
+  moving(): PlacedPart[]
 }
 
 /** Works the app with the mouse and keyboard only. The page is asked where things are, never told to change them. */
@@ -32,6 +33,10 @@ export class Studio {
   joints = () => this.page.evaluate(() => studio.joints())
   /** The parts that are faded because they are in the way. */
   faded = () => this.page.evaluate(() => studio.faded().sort((a, b) => a - b))
+  /** Where everything is now, while Motion is on. */
+  moving = () => this.page.evaluate(() => studio.moving())
+  /** All points of a part's shape, three numbers each. */
+  shapeOf = (part: string) => this.page.evaluate((part) => [...studio.library.get(part)!.positions], part)
   lastId = async () => (await this.project()).parts.at(-1)!.id
 
   private connectors = (id: number): Promise<Connector[]> =>

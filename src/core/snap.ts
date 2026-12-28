@@ -77,7 +77,7 @@ export function join(own: Connector, pose: Pose, target: Connector, { view, flip
 }
 
 /** Moves a whole group the way its lead part moved. */
-export function follow(part: PlacedPart, from: Pose, to: Pose): PlacedPart {
+export function follow<T extends Pose>(part: T, from: Pose, to: Pose): T {
   const change = compose(to.rotation, inverse(from.rotation))
   return {
     ...part,

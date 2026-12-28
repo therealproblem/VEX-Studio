@@ -103,6 +103,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     queued = true
     requestAnimationFrame(() => {
       queued = false
+      resize() // it may have been another size only for a moment, which goes unnoticed
       drawNow()
     })
   }
@@ -571,11 +572,13 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   function lookForHidden() {
     clearTimeout(search)
     if (!isSeeThrough || !(hasNew || blocking.size)) return
-    search = window.setTimeout(() => {
-      blocking = findBlocking()
-      place()
-      redraw()
-    }, 120)
+    search = window.setTimeout(lookNow, 120)
+  }
+  function lookNow() {
+    if (!isSeeThrough) return
+    blocking = findBlocking()
+    place()
+    redraw()
   }
   function setSeeThrough(is: boolean) {
     isSeeThrough = is
@@ -724,7 +727,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     redraw()
   }
 
-  return { show, showPorts, setStyle, spotsInView, keepInView, setSeeThrough, isSeeThrough: () => isSeeThrough, blocking: () => blocking, setDark, pick, asDeepAs, meet, onLevel, onLine, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, getStyle: () => style, picture, cameraFrom, partPicture, showFloor, controls }
+  return { show, showPorts, setStyle, spotsInView, keepInView, setSeeThrough, lookNow, isSeeThrough: () => isSeeThrough, blocking: () => blocking, setDark, pick, asDeepAs, meet, onLevel, onLine, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, getStyle: () => style, picture, cameraFrom, partPicture, showFloor, controls }
 }
 
 /** The side to look from after dragging this far, in heights of the picture. Turns as the 3D view does. */

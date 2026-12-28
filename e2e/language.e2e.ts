@@ -7,7 +7,7 @@ const leftovers = (page: Page) =>
     const texts = [document.body.innerText]
     for (const e of document.querySelectorAll('body *'))
       if (e.checkVisibility()) for (const name of ['aria-label', 'data-tip', 'placeholder', 'alt']) texts.push(e.getAttribute(name) ?? '')
-    const known = /VEX(IQ|U)?|Studio|Robotics|Shift|Ctrl|Cmd|Alt|Option|Delete|Backspace|Esc|Tab|PDF|English|VIQC|VRC|LED|MHz|mm|Hexcalator|Skyhook|Zip|Flyer|3D|XL|DP/g
+    const known = /VEX(IQ|U)?|Studio|Robotics|Shift|Ctrl|Cmd|Alt|Option|Delete|Backspace|Enter|Esc|Tab|PDF|English|VIQC|VRC|LED|MHz|mm|Hexcalator|Skyhook|Zip|Flyer|3D|XL|DP/g
     return texts.flatMap((text) => text.replace(known, '').match(/[A-Za-z]{2,}/g) ?? [])
   })
 
@@ -42,6 +42,10 @@ test('the whole app switches to Chinese and back without losing work', async ({ 
 
   await page.getByRole('button', { name: '重力', exact: true }).click()
   await expect(page.locator('#hint')).toContainText('重力')
+  expect(await leftovers(page)).toEqual([])
+  await page.getByRole('button', { name: '运动', exact: true }).click()
+  await expect(page.locator('#hint')).toContainText('点击电机')
+  await expect(page.locator('#message')).toContainText('还没有可以活动的零件')
   expect(await leftovers(page)).toEqual([])
   await page.getByRole('button', { name: '搭建说明', exact: true }).click()
 

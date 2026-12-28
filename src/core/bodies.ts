@@ -1,4 +1,5 @@
 import { spanAlong } from './blocking.ts'
+import { TEETH } from './gears.ts'
 import type { Part } from './part.ts'
 import type { PlacedPart } from './project.ts'
 import { HALF_PITCH } from './shape.ts'
@@ -6,7 +7,7 @@ import { findJoints, inWorld } from './snap.ts'
 import { add, cross, distance, dot, flatten, inverse, length, rotate, times, type Vec3 } from './vec.ts'
 
 /** Turns the shaft in its socket. Every other socket turns with its shaft. */
-const MOTOR = '228-2560'
+export const MOTOR = '228-2560'
 /** The chain link with a pad over its bar, on its +y side. */
 const TREAD = '228-2500-231'
 /** How many degrees a link bends on the next until they meet, measured in the CAD: their plates, a pad and the next link, or both their pads. */
@@ -17,11 +18,25 @@ const TURNTABLES: Record<string, Vec3> = {
   '228-2500-194': [0, 1, 0], '228-2500-195': [0, 1, 0], // large
   '228-2500-197': [0, 1, 0], '228-2500-199': [0, 1, 0], '228-2500-200': [0, 1, 0], '228-2500-196': [0, 0, 1], '228-2500-202': [0, 0, 1], // XL
 }
+/** The line that a rail slides on, and how far it goes each way from its middle. */
+const rail = (reach: number, at: Vec3 = [0, 0, 0]) => ({ isRail: true, at, along: [1, 0, 0] as Vec3, reach })
+const bracket = (reach: number, along: Vec3) => ({ isRail: false, at: [0, 0, 0] as Vec3, along, reach })
+/** What slides in what, which has no connectors for each other. Rails fit upright and upside down, but not on their side. */
+const SLIDES: Record<string, ReturnType<typeof rail>> = {
+  '228-2500-216': rail(31.8, [0.365, 5.46, 62.48]),
+  '228-2500-1454': rail(124.65),
+  '228-2500-1456': rail(31.7),
+  '228-2500-1472': rail(35.75),
+  '228-2500-1473': rail(38),
+  '228-2500-217': bracket(12.55, [0, 0, 1]),
+  '228-2500-1469': bracket(12.55, [1, 0, 0]),
+  '228-2500-1470': bracket(6.2, [0, 0, 1]),
+}
 
 /** The size of a ball and the sockets it turns in. */
-const BALL = 9
+export const BALL = 9
 
-/** Two bodies that can only turn against each other, around a line. */
+/** Two bodies that can only turn against each other, around a line. A ball turns every way in its socket, and a rail slides along the line instead. */
 export interface Hinge {
   /** Indices of the two bodies. */
   between: [number, number]
@@ -29,15 +44,17 @@ export interface Hinge {
   at: [Vec3, Vec3]
   axis: Vec3
   /** What turns in what. A pin grips its hole and a motor holds its shaft back. */
-  kind: 'pin' | 'motor' | 'shaft' | 'link'
-  /** How far the second body can turn back and on from where it is, in radians around `axis`. Only chain links stop each other. */
+  kind: 'pin' | 'motor' | 'shaft' | 'ball' | 'link' | 'slide'
+  /** How far the second body can turn back and on from where it is, in radians around `axis`, or slide along it. Only chain links and rails have stops. */
   stops: [number, number] | null
+  /** The ids of the motors that turn it. */
+  motors: number[]
 }
 
 // Lengths are millimetres and masses grams, so a torque of 1e9 is a newton metre.
 export const GRAVITY = 9810
 /** What it takes to turn a hinge. Judged by feel, not measured: a long beam on one pin droops and a short one stays up. */
-export const GRIP: Record<Hinge['kind'], number> = { shaft: 2e4, pin: 5e6, motor: 3e7, link: 0 }
+export const GRIP: Record<Hinge['kind'], number> = { shaft: 2e4, ball: 2e4, pin: 5e6, motor: 3e7, link: 0, slide: 0 }
 
 export interface Bodies {
   /** Parts that move as one. */
@@ -45,6 +62,8 @@ export interface Bodies {
   hinges: Hinge[]
   /** Indices of the bodies that are links of a closed chain around a sprocket. */
   loops: Set<number>
+  /** Each link of chain and the next one, by their ids. */
+  links: [number, number][]
 }
 
 /** A hinge between two parts, by their ids. */
@@ -55,8 +74,14 @@ interface Turning extends Pick<Hinge, 'at' | 'axis' | 'kind'> {
 
 export const isLink = (part: Part) => part.connectors.some((c) => c.lean === 0)
 
+/** Whether a spot is in the box around a part. */
+export function isInside(spot: Vec3, { part, position, rotation }: PlacedPart, library: Map<string, Part>): boolean {
+  const [low, high] = library.get(part)!.box
+  return rotate(inverse(rotation), add(spot, position, -1)).every((v, k) => v > low[k] && v < high[k])
+}
+
 /** Keeps track of which ids belong together. Each group goes by the id that leads it. */
-function createGroups(ids: number[]) {
+export function createGroups(ids: number[]) {
   const leads = new Map(ids.map((id) => [id, id]))
   function leadOf(id: number): number {
     let lead = id
@@ -67,14 +92,19 @@ function createGroups(ids: number[]) {
   return { leadOf, merge: (a: number, b: number) => void leads.set(leadOf(a), leadOf(b)) }
 }
 
-/** Sorts parts into bodies that move as one, and finds the hinges between them. */
-export function findBodies(parts: PlacedPart[], library: Map<string, Part>): Bodies {
+/**
+ * Sorts parts into bodies that move as one, and finds the hinges between them. When a robot is `held` instead of left to
+ * its weight, every pin can turn, rails slide in their brackets, and what isn't joined to anything goes along with what it is in.
+ */
+export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHeld = false): Bodies {
   const byId = new Map(parts.map((p) => [p.id, p]))
   const connectorsOf = (id: number) => library.get(byId.get(id)!.part)!.connectors
   const joints = findJoints(parts, library)
 
   const { leadOf, merge: weld } = createGroups(parts.map((p) => p.id))
   const turning: Turning[] = []
+  /** Whether all its pins are on one line. A rack, or a flap for a tread, has them side by side. */
+  const isPin = (id: number) => connectorsOf(id).every((c, _, [first]) => c.kind === 'pin' && length(flatten(add(c.at, first.at, -1), first.dir)) < 0.3)
   const heldPins = new Set<number>()
   const onSprocket = new Set<number>()
   for (const { male, female } of joints) {
@@ -89,15 +119,16 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>): Bod
     if (peg.lean === 0) turns('link', inWorld(hole, byId.get(b)!).at)
     else if (peg.kind === 'pin') {
       // A pin turns with the first part it is in. Without this, parts held together by many pins would only be linked through each pin.
-      if (heldPins.has(a) || connectorsOf(a).some((c) => c.kind !== 'pin')) turns('pin')
+      if (heldPins.has(a) || !isPin(a)) turns('pin')
       else {
         heldPins.add(a)
         weld(a, b)
       }
     } else if (hole.kind === 'hole') turns('shaft')
     else if (hole.kind === 'socket' && byId.get(b)!.part === MOTOR) turns('motor')
+    else if (hole.size === BALL) turns('ball')
     // A tread belt goes around more than one wheel, and each turns inside it.
-    else if (hole.size === BALL || (hole.kind === 'tire' && connectorsOf(b).filter((c) => c.kind === 'tire').length > 1)) turns('shaft')
+    else if (hole.kind === 'tire' && connectorsOf(b).filter((c) => c.kind === 'tire').length > 1) turns('shaft')
     else weld(a, b)
   }
   const tables = parts.filter((p) => TURNTABLES[p.part])
@@ -108,21 +139,32 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>): Bod
       if (isAround && p.part !== q.part) turning.push({ a: p.id, b: q.id, at: [p.position, p.position], axis, kind: 'shaft' })
     }
   })
+  const slides = parts.filter((p) => isHeld && SLIDES[p.part]).map((p) => {
+    const { isRail, at, along, reach } = SLIDES[p.part]
+    return { id: p.id, isRail, at: add(p.position, rotate(p.rotation, at)), axis: rotate(p.rotation, along), up: rotate(p.rotation, [0, 1, 0]), reach }
+  })
+  const areInLine = (a: (typeof slides)[0], b: typeof a) =>
+    [dot(a.axis, b.axis), dot(a.up, b.up)].every((v) => Math.abs(v) > 0.999) && length(flatten(add(a.at, b.at, -1), a.axis)) < 0.3
+  // Racks that are pinned end to end slide as one.
+  for (const { a, b } of turning) if (slides.some((r) => r.isRail && r.id === b && slides.some((s) => s.isRail && leadOf(s.id) === leadOf(a) && areInLine(r, s)))) weld(a, b)
+  for (const a of slides.filter((s) => !s.isRail)) {
+    for (const b of slides.filter((s) => s.isRail && areInLine(a, s) && distance(a.at, s.at) < a.reach + s.reach)) turning.push({ a: a.id, b: b.id, at: [a.at, a.at], axis: a.axis, kind: 'slide' })
+  }
   // The battery has no connectors at all. It stays in what is around it.
   const middleOf = (p: PlacedPart) => add(p.position, rotate(p.rotation, times(add(...library.get(p.part)!.box), 0.5)))
-  for (const p of parts.filter((p) => !library.get(p.part)!.connectors.length)) {
-    const around = parts.find((q) => {
-      const [low, high] = library.get(q.part)!.box
-      const spot = rotate(inverse(q.rotation), add(middleOf(p), q.position, -1))
-      return q !== p && spot.every((v, k) => v > low[k] && v < high[k])
-    })
+  const joined = new Set([...joints.flatMap(({ male, female }) => [male[0], female[0]]), ...turning.flatMap(({ a, b }) => [a, b])])
+  for (const p of parts.filter((p) => (isHeld ? !joined.has(p.id) && !TEETH[p.part] : !library.get(p.part)!.connectors.length))) {
+    const around = parts.find((q) => q !== p && isInside(middleOf(p), q, library))
     if (around) weld(p.id, around.id)
   }
   turning.push(...closeChains(parts, library, new Set(joints.flatMap((j) => [j.male.join(), j.female.join()]))))
 
   // Two bodies that share more than one line can't turn at all, so they are one body. That can lock others in turn.
-  const isSameLine = (a: Turning, b: Turning) =>
-    Math.abs(dot(a.axis, b.axis)) > 0.999 && distance(flatten(a.at[0], a.axis), flatten(b.at[0], a.axis)) < 0.3
+  // Only rails that slide side by side still can.
+  const isSameLine = (a: Turning, b: Turning) => {
+    const slides = [a, b].filter((h) => h.kind === 'slide').length
+    return Math.abs(dot(a.axis, b.axis)) > 0.999 && (slides ? slides === 2 : distance(flatten(a.at[0], a.axis), flatten(b.at[0], a.axis)) < 0.3)
+  }
   let between = new Map<string, Turning[]>()
   function weldLocked() {
     for (let isDone = false; !isDone; ) {
@@ -151,15 +193,38 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>): Bod
       }
     }
   }
+  /** Parts of the bodies that others turn on after that. They keep these, or two bodies could pass them to and fro forever. */
+  const keepers = new Set<number>()
+  const masses = new Map([...new Set(parts.map((p) => p.part))].map((id) => [id, massOf(library.get(id)!)]))
+  /** What turns on one line in several bodies, like a shaft, lets those turn on that line as well. After this it is in the heaviest of them, whichever way it was put in. */
+  function shareLine(): boolean {
+    const isApart = ({ a, b }: Turning) => leadOf(a) !== leadOf(b)
+    const beside = Map.groupBy(turning.filter(isApart).flatMap((h) => [h.a, h.b].map((id) => ({ lead: leadOf(id), h }))), ({ lead }) => lead)
+    const keeping = new Set([...keepers].map(leadOf))
+    const grams = new Map<number, number>()
+    for (const { id, part } of parts) grams.set(leadOf(id), (grams.get(leadOf(id)) ?? 0) + masses.get(part)!)
+    for (const [lead, own] of beside) {
+      if (keeping.has(lead)) continue
+      const otherOf = ({ a, b }: Turning) => (leadOf(a) === lead ? b : a)
+      const rank = (h: Turning) => (h.kind === 'motor' ? Infinity : h.kind === 'ball' ? -1 : grams.get(leadOf(otherOf(h)))!)
+      const [first, ...rest] = own.map(({ h }) => h).sort((a, b) => (rank(a) === rank(b) ? 0 : rank(b) - rank(a)))
+      const others = rest.filter((h) => h.kind !== 'motor' && leadOf(otherOf(h)) !== leadOf(otherOf(first)))
+      if (!others.length || first.kind === 'ball' || first.kind === 'slide' || !rest.every((h) => isSameLine(first, h))) continue
+      for (const h of others) h[leadOf(h.a) === lead ? 'a' : 'b'] = otherOf(first)
+      keepers.add(otherOf(first))
+      return true
+    }
+    return false
+  }
   weldLocked()
+  while (isHeld && shareLine()) weldLocked()
   // A pin holds what hangs from it if its weight can't turn it. Many small bodies would only shake, and take longer.
   // shortcut: something loose that lands on such a part can't turn it either. Upgrade by looking again when bodies touch.
-  const masses = new Map([...new Set(parts.map((p) => p.part))].map((id) => [id, massOf(library.get(id)!)]))
   const pulls = parts.map((p) => {
     const low = spanAlong(p, library.get(p.part)!, [0, 1, 0])[0]
     return { lead: leadOf(p.id), middle: middleOf(p), low, weight: [0, -GRAVITY * masses.get(p.part)!, 0] as Vec3 }
   })
-  const pinned = [...between.values()].filter((shared) => shared.every((h) => h.kind === 'pin'))
+  const pinned = isHeld ? [] : [...between.values()].filter((shared) => shared.every((h) => h.kind === 'pin'))
   const firm = pinned.filter(([pin, ...rest]) => {
     const others = [...between.values()].flat().filter((h) => h !== pin && !rest.includes(h))
     const { leadOf: sideOf, merge } = createGroups(pulls.map((p) => p.lead))
@@ -203,14 +268,34 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>): Bod
     })
     return [Math.max(-Math.PI, -back - bend), Math.min(Math.PI, on - bend)]
   }
+  /** How far rails can slide before one leaves its bracket. More of them in a row count as one. */
+  function slideStops(shared: Turning[]): [number, number] {
+    const ranges = shared.map(({ a, b, axis }) => {
+      const held = slides.find((s) => s.id === a)!
+      const row = slides.filter((s) => s.isRail && leadOf(s.id) === leadOf(b) && areInLine(held, s)).map((s) => ({ middle: dot(add(s.at, held.at, -1), axis), reach: s.reach }))
+      const back = Math.min(0, held.reach - Math.max(...row.map((r) => r.middle + r.reach)))
+      const on = Math.max(0, -held.reach - Math.min(...row.map((r) => r.middle - r.reach)))
+      return dot(axis, shared[0].axis) * (leadOf(b) === leadOf(shared[0].b) ? 1 : -1) > 0 ? [back, on] : [-on, -back]
+    })
+    return [Math.max(...ranges.map(([back]) => back)), Math.min(...ranges.map(([, on]) => on))]
+  }
 
   return {
     bodies: [...members.values()],
     hinges: [...between.values()].map((shared) => {
-      const [{ a, b, at, axis, kind }] = shared
-      return { between: [bodyOf(a), bodyOf(b)], at, axis, kind: shared.some((h) => h.kind === 'motor') ? 'motor' : kind, stops: kind === 'link' ? stopsOf(shared[0]) : null }
+      const { a, b, at, axis, kind } = shared.find((h) => h.kind !== 'ball') ?? shared[0]
+      const motors = shared.filter((h) => h.kind === 'motor').map((h) => h.b)
+      return {
+        between: [bodyOf(a), bodyOf(b)],
+        at,
+        axis,
+        kind: motors.length ? 'motor' : kind === 'ball' && shared.length > 1 ? 'shaft' : kind, // two balls leave a line
+        stops: kind === 'link' ? stopsOf(shared[0]) : kind === 'slide' ? slideStops(shared) : null,
+        motors,
+      }
     }),
     loops,
+    links: links.map(({ a, b }) => [a, b]),
   }
 }
 

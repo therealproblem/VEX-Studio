@@ -23,7 +23,7 @@ footer {
   display: flex;
   grid-column: 1 / -1;
   flex-wrap: wrap;
-  gap: 0.35rem 1.25rem;
+  gap: 0.35rem 0.75rem; /* the header fits on one line from 1024 pixels on, in Chinese too, but needs 1100 in Steps and 1130 with a cable picked */
   align-items: center;
   padding: 0.5rem 0.75rem;
 }
@@ -35,6 +35,14 @@ footer {
   min-height: 2.75rem; /* fits the selected part's name */
   color: var(--quiet);
   border-top: 1px solid var(--line);
+}
+/* Two lines high, or the 3D view would change size with every message. */
+body:has(#motion[aria-pressed='true']) footer {
+  min-height: 3.9rem;
+}
+/* Alone on the second line it would go to the left. */
+body:has(#motion[aria-pressed='true']) #saved {
+  margin-left: auto;
 }
 h1 {
   margin: 0;

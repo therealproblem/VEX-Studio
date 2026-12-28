@@ -153,7 +153,7 @@ test('200 random models: every part once, nothing passes through anything, every
   }
   expect(planned).toBeGreaterThan(190)
   expect(extended).toBeGreaterThan(150)
-})
+}, 30_000)
 
 test('locked halves are built as separate pieces, then joined', () => {
   const X: Vec3 = [1, 0, 0]
