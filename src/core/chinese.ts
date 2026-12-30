@@ -30,6 +30,8 @@ export const CHINESE = {
   Edit: '编辑',
   Copy: '复制',
   'Copy (Ctrl+D)': '复制 (Ctrl+D)',
+  Mirror: '镜像',
+  'Mirror left to right (X)': '左右镜像 (X)',
   Rotate: '旋转',
   'Rotate (R. Hold Shift for 15°)': '旋转（R，按住 Shift 每次转 15°）',
   'Tip over': '前后翻转',
@@ -96,8 +98,8 @@ export const CHINESE = {
   'Saved in this browser': '已保存在此浏览器中',
   'NOT saved in this browser. Use Save file.': '未能保存在此浏览器中，请使用“保存文件”。',
   'Pick a part on the left. Drag empty space to look around, scroll to zoom.': '在左侧选择零件。拖动空白处转动视角，滚动缩放。',
-  'Drag to move (Shift splits), double-click for all joined. Arrow keys nudge, E up, Q down, R, T, Y turn.':
-    '拖动可移动（按住 Shift 可拆开），双击选择所有相连零件。方向键微调，E 升，Q 降，R、T、Y 转动。',
+  'Drag to move (Shift splits), double-click for all joined. Arrow keys nudge, E up, Q down, R, T, Y turn, X mirrors.':
+    '拖动可移动（按住 Shift 可拆开），双击选择所有相连零件。方向键微调，E 升，Q 降，R、T、Y 转动，X 镜像。',
   'Click a port to plug the cable in. Drag to look around, Tab next port, Esc stop.': '点击端口插入电缆。拖动转动视角，Tab 换下一个端口，Esc 停止。',
   'Now click the port for the other end. Drag to look around, Tab next port, Esc stop.': '再点击另一端的端口。拖动转动视角，Tab 换下一个端口，Esc 停止。',
   'No free ports. Add a Robot Brain and a motor or sensor first. Esc stop.': '没有空闲端口。请先添加主控器和电机或传感器。Esc 停止。',
@@ -143,6 +145,7 @@ export const CHINESE = {
     '点击放置一个，拖动放置一排，按住 Shift 用右键拖动转动视角。R 旋转，T 前后翻转，Y 左右翻转，Tab 换下一个孔，Esc 停止。',
   'Click to place, drag for a row, Shift-drag around the sprocket. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.':
     '点击放置一个，拖动放置一排，按住 Shift 拖动可绕链轮。R 旋转，T 前后翻转，Y 左右翻转，Tab 换下一个孔，Esc 停止。',
+  'No mirror image, so left out: {0}.': '没有对应的镜像零件，已略去：{0}。',
   'Pick a step, or use the arrow keys. Drag to look around, scroll to zoom. Esc goes back to building.':
     '选择一个步骤，或使用方向键。拖动转动视角，滚动缩放。按 Esc 返回搭建。',
   'This is how the manual prints. Drag a picture to turn it. Change steps under Steps. Esc goes back to building.':

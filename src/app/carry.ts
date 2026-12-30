@@ -19,10 +19,10 @@ type Target = Connector & { on: number }
 
 /** Parts being held by the pointer. One of them leads: it does the snapping and the rest follow. */
 export interface Carry {
-  kind: 'new' | 'copy' | 'move'
+  kind: 'new' | 'copy' | 'mirror' | 'move'
   parts: PlacedPart[]
   lead: PlacedPart
-  /** Where the pointer took hold, for parts that were already in the model. */
+  /** Where the pointer took hold, for parts that were already in the model. Of a mirrored piece, a spot that was joined to the rest. */
   grabbed: Vec3 | null
   /** How the lead part is turned while it isn't snapped to anything. */
   rotation: Quat
@@ -146,7 +146,9 @@ export function aimCarry(carry: Carry, view: View, library: Map<string, Part>, x
     if (piece.length) fits.sort((a, b) => Number(isStraight(b)) - Number(isStraight(a))) // first those that need no turning
     const grip = fits[((carry.grip % fits.length) + fits.length) % fits.length]
     carry.lean = target.lean || grip.lean || 0
-    const options = { view: view.lookFrom(target.at), flip: carry.flip, spin: carry.lean ? carry.gapSpin : carry.spin }
+    // A mirrored piece already points the way it should. Only a square hole may change that.
+    const asIs = carry.kind === 'mirror' && grip.kind !== 'socket' && target.kind !== 'socket'
+    const options = { view: asIs ? undefined : view.lookFrom(target.at), flip: carry.flip, spin: carry.lean ? carry.gapSpin : carry.spin }
     if (piece.length && !isStraight(grip)) {
       carry.pose = { ...held, position: tidy(add(target.at, rotate(held.rotation, grip.at), -1)) }
       carry.turned = turnToMeet(piece, target, inWorld(grip, carry.pose), options)

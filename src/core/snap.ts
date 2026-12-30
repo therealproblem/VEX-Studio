@@ -39,8 +39,8 @@ export const inWorld = (c: Connector, pose: Pose): Connector => ({
 })
 
 export interface JoinOptions {
-  /** Direction the camera looks. Pins go in from the camera's side. */
-  view: Vec3
+  /** Direction the camera looks. Pins go in from the camera's side. Without it, the part is only turned as far as it has to be. */
+  view?: Vec3
   /** Turn the part the other way round, where both ways fit. */
   flip: boolean
   /** Extra turn around the joint, in radians. */
@@ -54,7 +54,7 @@ export function join(own: Connector, pose: Pose, target: Connector, { view, flip
   const lean = target.lean ?? own.lean
   let dir = times(target.dir, -1)
   if (female.through && lean !== 0) {
-    const wanted = own.kind === 'pin' ? view : now
+    const wanted = own.kind === 'pin' && view ? view : now
     if (dot(dir, wanted) < 0 !== flip) dir = times(dir, -1)
   }
   let rotation = compose(turnBetween(now, dir), pose.rotation)
@@ -64,7 +64,7 @@ export function join(own: Connector, pose: Pose, target: Connector, { view, flip
   const quarter = Math.PI / 2
   let by = angle + spin
   // Turn to the nearest quarter turn from the target, which squares up shafts and keeps parts on the grid.
-  if (lean === undefined) by -= quarter * Math.round(angle / quarter)
+  if (lean === undefined) by -= view ? quarter * Math.round(angle / quarter) : angle
   else if (lean) {
     // Chain bends from gap to gap. Each quarter turn of spin takes the link one step out instead, first to straight on.
     const out = lean * (spin / quarter - 1)

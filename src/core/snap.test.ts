@@ -36,6 +36,15 @@ test('a pin turns itself to fit a hole, and goes in from the camera side', () =>
   }
 })
 
+test('without a camera, a part that already fits is not turned', () => {
+  const crooked: Pose = { position: [50, 20, 3], rotation: turn([0, 0, 1], 0.4) }
+  for (const end of [own('pin', 0), own('pin', 1)]) {
+    const pose = join(end, crooked, own('beam', 1), { flip: false, spin: 0 })
+    expectJoined(inWorld(end, pose), own('beam', 1))
+    pose.rotation.forEach((v, i) => expect(v).toBeCloseTo(crooked.rotation[i]))
+  }
+})
+
 test('parts join whichever way each has been turned', () => {
   const quarters = [0, 1, 2, 3].map((i) => (i * Math.PI) / 2)
   const turns = quarters.flatMap((a) => quarters.flatMap((b) => quarters.map((c) => compose(turn([0, 0, 1], a), compose(turn([0, 1, 0], b), turn([1, 0, 0], c))))))

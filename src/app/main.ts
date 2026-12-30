@@ -2,6 +2,7 @@ import { openAnchors, tieOf } from '../core/anchors.ts'
 import { MOTOR } from '../core/bodies.ts'
 import { addLengths, bendAt, CABLE, endAt, fitCables, grabAt, layCables, LENGTHS, openingsIn, openPorts, samePort, waysOf } from '../core/cables.ts'
 import { isWords, language, partName, searchWords, setLanguage, t, type Language } from '../core/language.ts'
+import { flip, mirror, otherSide } from '../core/mirror.ts'
 import type { Part, PartListing } from '../core/part.ts'
 import { bend, commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo, type Bend, type Cable, type Camera, type History, type PlacedPart, type PortRef, type Pose, type Project, type Step } from '../core/project.ts'
 import { HALF_PITCH } from '../core/shape.ts'
@@ -95,7 +96,7 @@ const sayNothing = () => say(() => '')
 
 /** Shows what can be done now. Each key in the text looks like one. */
 function showHint(text: string) {
-  const pieces = text.split(/(Shift|Tab|Esc|Enter|Delete|[Aa]rrow keys|方向键|\b[EQRTY]\b)/) // every second one is a key
+  const pieces = text.split(/(Shift|Tab|Esc|Enter|Delete|[Aa]rrow keys|方向键|\b[EQRTXY]\b)/) // every second one is a key
   get('hint').replaceChildren(...pieces.map((piece, i) => (i % 2 ? Object.assign(document.createElement('kbd'), { textContent: piece }) : piece)))
 }
 
@@ -136,7 +137,7 @@ function render() {
   view.show([...parts, ...layCables(cables, parts, history.present.parts, library)], outlined, carry?.snappedAt ?? over?.at ?? start?.at ?? pull?.opening ?? null, [], new Set(turned.map((p) => p.id)))
 
   const nothing = !selectedParts().length && !carry
-  button('copy').disabled = !selectedParts().length || !!carry
+  for (const id of ['copy', 'mirror']) button(id).disabled = !selectedParts().length || !!carry
   button('delete').disabled = !selected.size && !carry
   for (const id of ['rotate', 'tip', 'roll', 'color']) button(id).disabled = nothing
   if (nothing) get('colors').hidePopover()
@@ -171,7 +172,7 @@ function render() {
         : t('Click to place, drag for a row, Shift-right-drag to look around. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
       : t('Click to place. R rotate, T tip over, Y roll sideways, Tab next hole, Esc stop.')
     : !nothing
-      ? t('Drag to move (Shift splits), double-click for all joined. Arrow keys nudge, E up, Q down, R, T, Y turn.')
+      ? t('Drag to move (Shift splits), double-click for all joined. Arrow keys nudge, E up, Q down, R, T, Y turn, X mirrors.')
       : selected.size
         ? cableHint
         : t('Pick a part on the left. Drag empty space to look around, scroll to zoom.')
@@ -276,9 +277,9 @@ const read = async (path: string) => {
   return response.json()
 }
 
-/** Loads the shapes of these parts. Any that can't be loaded stay out of the library. */
+/** Loads the shapes of these parts, and of what they look like in a mirror. Any that can't be loaded stay out of the library. */
 async function loadShapes(parts: string[]) {
-  const needed = [...new Set(parts)].filter((id) => pictures.has(id) && !library.has(id))
+  const needed = [...new Set([...parts, ...parts.map(otherSide)])].filter((id) => pictures.has(id) && !library.has(id))
   await Promise.all(
     needed.map((id) =>
       read(`${id}.json`).then(
@@ -542,12 +543,34 @@ function resetPath() {
 
 // ---- Copying, turning and removing
 
-function carryCopies(parts: PlacedPart[]) {
-  if (!parts.length) return
+/** Hangs copies on the pointer by one of them, or by a spot on it. */
+function carryCopies(parts: PlacedPart[], kind: Carry['kind'] = 'copy', lead = parts.at(-1), grabbed: Vec3 | null = null) {
+  if (!lead) return
   drop(false)
   const first = nextId(history.present)
   const copies = parts.map((p, i) => ({ ...p, id: first + i }))
-  pickUp('copy', copies, copies.at(-1)!)
+  pickUp(kind, copies, copies[parts.indexOf(lead)], grabbed)
+}
+
+/**
+ * The same with left and right swapped, as seen on screen. If the parts are joined to others, the nearest of those joints
+ * is where the copy hangs from, so that it goes on the other side the same way.
+ */
+function carryMirrored(parts: PlacedPart[]) {
+  if (!parts.length) return
+  const across = view.screenAxes().right
+  const { mirrored, odd } = mirror(parts, across, library)
+  const own = new Map(mirrored.map((p) => [p.id, p]))
+  const joints = findJoints(history.present.parts, library).filter(({ male, female }) => own.has(male[0]) !== own.has(female[0]))
+  const ends = joints.map(({ male, female }) => {
+    const [id, i] = own.has(male[0]) ? male : female
+    const part = parts.find((p) => p.id === id)!
+    return { lead: own.get(id), at: inWorld(library.get(part.part)!.connectors[i], part).at }
+  })
+  const [end] = ends.sort((a, b) => view.project(a.at).depth - view.project(b.at).depth)
+  carryCopies(mirrored, 'mirror', end?.lead, end && flip(end.at, across))
+  const names = () => [...new Set(odd.map(({ part }) => partName(library.get(part) ?? { id: part, name: part })))].join(t(', '))
+  say(() => (odd.length ? t('No mirror image, so left out: {0}.', names()) : ''))
 }
 
 /** Turns the selected piece around the selected part. */
@@ -856,6 +879,7 @@ window.addEventListener('keydown', (e) => {
     r: () => rotateParts(up, e.shiftKey),
     t: () => tipParts(e.shiftKey),
     y: () => rotateParts(forward, e.shiftKey),
+    x: () => carryMirrored(selectedParts()),
     f: showAll,
     e: () => nudge(up, e.shiftKey),
     q: () => nudge(times(up, -1), e.shiftKey),
@@ -920,6 +944,7 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
   undo: () => travel(undo),
   redo: () => travel(redo),
   copy: () => carryCopies(selectedParts()),
+  mirror: () => carryMirrored(selectedParts()),
   rotate: (e) => rotateParts([0, 1, 0], e.shiftKey),
   tip: (e) => tipParts(e.shiftKey),
   roll: (e) => rotateParts(view.screenAxes().forward, e.shiftKey),

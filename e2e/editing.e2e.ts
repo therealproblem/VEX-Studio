@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
-import { compose, inverse } from '../src/core/vec.ts'
+import { add, compose, inverse, mean, rotate } from '../src/core/vec.ts'
 import { Studio } from './studio.ts'
 
 let studio: Studio
@@ -126,6 +126,39 @@ test('copy, colour, rotate and delete can all be undone and redone', async () =>
   expect(await studio.project()).toEqual(placed)
   for (let i = 0; i < 3; i++) await button('Redo').click()
   expect(await studio.project()).toEqual(edited)
+})
+
+test('a mirrored piece goes on the other side the same way, and one undo takes it away', async () => {
+  const beam = await placeAt('2x12 Beam', 0.5, 0.5)
+  const left = await studio.attach('1x2 Left Chassis Corner Connector', beam, [-69.85, 6.35, 0], ['t']) // from behind
+  const before = await studio.project()
+  const seenFromBeam = async (id: number) => {
+    const { parts } = await studio.project()
+    const [own, middle] = [id, beam].map((id) => parts.find((p) => p.id === id)!)
+    const box = await studio.page.evaluate((part) => (window as any).studio.library.get(part).box, own.part)
+    const at = add(add(own.position, rotate(own.rotation, mean(box))), middle.position, -1)
+    return { part: own.part, joints: await studio.jointsOf(id), at: at.map((v) => Math.round(v * 10) / 10) }
+  }
+
+  await studio.press('x')
+  await studio.hover(beam, [69.85, 6.35, 0])
+  await studio.click()
+  const { joints, at } = await seenFromBeam(left)
+  expect(await seenFromBeam(await studio.lastId())).toEqual({ part: '228-2500-1255', joints, at: [-at[0], at[1], at[2]] }) // the right version
+
+  await studio.press('ControlOrMeta+z')
+  expect(await studio.project()).toEqual(before)
+})
+
+test('parts that have no mirror image are left out and named', async () => {
+  await placeAt('1x4 Beam', 0.3, 0.6)
+  await placeAt('Robot Brain', 0.6, 0.4)
+  await studio.press('ControlOrMeta+a')
+  await button('Mirror').click()
+  await expect(message()).toHaveText('No mirror image, so left out: Robot Brain.')
+  const box = (await studio.page.locator('#view').boundingBox())!
+  await studio.page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.8)
+  expect((await studio.project()).parts.map((p) => p.part)).toEqual(['228-2500-003', '228-2540', '228-2500-003'])
 })
 
 test('colours stay behind their own button, and close again after one is picked', async () => {
@@ -480,7 +513,7 @@ test('the bottom bar names what is selected', async ({ page }) => {
   await expect(page.locator('#saved')).toContainText('Saved')
   expect(await height()).toBe(before) // parts would shift under the pointer
   await expect(page.locator('#hint')).toContainText('Selected: 1x4 Low Profile End Lock Beam Drag to move')
-  await expect(page.locator('#hint kbd')).toHaveText(['Shift', 'Arrow keys', 'E', 'Q', 'R', 'T', 'Y'])
+  await expect(page.locator('#hint kbd')).toHaveText(['Shift', 'Arrow keys', 'E', 'Q', 'R', 'T', 'Y', 'X'])
   expect(await page.locator('#hint').evaluate((e) => e.scrollWidth - e.clientWidth)).toBe(0) // none are cut off
   await studio.press('ControlOrMeta+a')
   await expect(name).toHaveText('2 parts')
