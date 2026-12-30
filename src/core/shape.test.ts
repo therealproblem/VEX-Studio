@@ -25,6 +25,7 @@ function addWall(mesh: Mesh, center: Vec3, radius: number, depth: number, start:
 test('joins two half walls into one hole and measures it', () => {
   const mesh = emptyMesh()
   addWall(mesh, [12, -7, 3], 2.1, 6, 33, 180)
+  mesh.normals = mesh.normals.map((v, i, all) => (i % 3 === 2 ? 0.035 * all[i - 2] : v)) // 2° off, as they can be in curved panels
   addWall(mesh, [12, -7, 3], 2.1, 6, 213, 180)
   const holes = findHoles(findWalls(mesh))
   expect(holes).toHaveLength(1)

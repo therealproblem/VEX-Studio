@@ -2,7 +2,7 @@ import { add, anySide, cross, distance, dot, flatten, length, mean, times, type 
 
 export interface Mesh {
   positions: number[]
-  /** Point outwards, but only to within a degree or so. Positions are exact. */
+  /** Point outwards, but only to within a degree or two. Positions are exact. */
   normals: number[]
   indices: number[]
   /** One entry per CAD surface: its first and last triangle, inclusive. */
@@ -56,8 +56,8 @@ function cylinderWall(mesh: Mesh, face: { first: number; last: number }): Wall |
   }
   if (length(axis) < 0.05) return null // flat
   axis = times(axis, 1 / length(axis))
-  // Holes line up with the part, so within 0.8° of straight means straight. This removes the normals' error.
-  if (axis.some((v) => Math.abs(v) > 0.9999)) axis = axis.map(Math.round) as Vec3
+  // Holes line up with the part, so within 2.5° of straight means straight. This removes the normals' error.
+  if (axis.some((v) => Math.abs(v) > 0.999)) axis = axis.map(Math.round) as Vec3
   // Opposite axes describe the same hole: pick one so its walls can be matched up.
   if (axis.find((v) => Math.abs(v) > 1e-2)! < 0) axis = times(axis, -1)
   // Loose, because normals tilt near slots. The circle check below is the strict one.
