@@ -11,7 +11,7 @@ import { findWorks, runChains, SPEED, type Drive } from './works.ts'
 
 /** Seconds. */
 const STEP = 1 / 120
-/** Parts that only touch overlap up to this much in the CAD. */
+/** Parts that only touch overlap up to this much in the CAD. Solids are smaller by half of it all around, so that those have room. */
 const TOUCHING = 0.3
 /** A chain link's bar, measured in the CAD. */
 const BAR = { radius: 1.6, half: 3.25 }
@@ -27,10 +27,14 @@ const STILL = 2.5
 /**
  * Rounded parts have thousands of corners, and the engine then rests them on a sliver of a side while others sink in and
  * kick them out again. So on the floor each body stands on small balls instead, and solids keep only corners this far
- * apart. A part that fills this much of the box around it counts as that box, which is steadier still.
+ * apart. A part that fills this much of the box around it counts as a box, which is steadier still, and the only shape that
+ * stops a thin part that falls fast: the engine lets that sink into any other, or pass through it. The box is the one inside
+ * the part's rounded corners, or a beam would be stopped by what is beside its end as it turns. Inside a wheel that box is half
+ * of the one around it, and inside the shortest beam 0.6 of it, so a part with a box below `ROUND` is round, and no box.
  */
 const APART = { solid: 5, feet: 3 }
 const BOXY = 0.8
+const ROUND = 0.55
 /** Thinning has to leave this much of a solid. Of a narrow part it can leave nothing. */
 const ENOUGH = 0.5
 const FOOT = 0.1
@@ -56,6 +60,7 @@ const HAND = { force: 2e7, reach: 5, wide: 100, yields: 2e7 }
 /** Loaded only once. A second time would take the memory away from robots that are falling already. */
 const engine = RAPIER.init()
 
+const AXES: Vec3[] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
 const vector = ([x, y, z]: Vec3) => ({ x, y, z })
 const quaternion = ([x, y, z, w]: Quat) => ({ x, y, z, w })
 
@@ -113,11 +118,29 @@ function solidsOf(part: Part, { corners, volume }: ReturnType<typeof wrap>, worl
     return [bar, ...hull(points.filter((p) => out(p) > BAR.half)), ...hull(points.filter((p) => out(p) < -BAR.half))]
   }
   const gaps = part.connectors.filter((c) => c.kind === 'tire' && c.lean)
-  const [x, y, z] = add(part.box[1], part.box[0], -1)
-  if (!gaps.length && volume > BOXY * x * y * z) return [{ shape: new RAPIER.Cuboid(x / 2, y / 2, z / 2), position: mean(part.box), rotation: NO_TURN }]
+  const sides = add(part.box[1], part.box[0], -1)
+  // The box inside the part: across its two long sides, a side moves in until both of its corners are on the part.
+  const cut: [Vec3, Vec3] = [[0, 0, 0], [0, 0, 0]]
+  const [a, b] = [0, 1, 2].filter((k) => sides[k] > Math.min(...sides))
+  if (b !== undefined)
+    for (const i of [0, 1])
+      for (const j of [0, 1]) {
+        const by = Math.min(...corners.map((p) => Math.hypot(p[a] - part.box[i][a], p[b] - part.box[j][b]))) / Math.SQRT2
+        cut[i][a] = Math.max(cut[i][a], by)
+        cut[j][b] = Math.max(cut[j][b], by)
+      }
+  const [low, high] = [add(part.box[0], cut[0]), add(part.box[1], cut[1], -1)]
+  const [x, y, z] = add(high, low, -1)
+  const all = sides[0] * sides[1] * sides[2]
+  if (!gaps.length && volume > BOXY * all && x * y * z > ROUND * all) {
+    const [half, tall, deep] = [x, y, z].map((side) => Math.max(0.1, (side - TOUCHING) / 2))
+    return [{ shape: new RAPIER.Cuboid(half, tall, deep), position: mean([low, high]), rotation: NO_TURN }]
+  }
   if (!gaps.length) {
     const fewer = wrap(thin(corners, APART.solid), world)
-    return solid(fewer.volume > ENOUGH * volume ? fewer.corners : corners)
+    const middle = mean(part.box)
+    // Each corner moves in by half of what touching parts overlap, but not past the middle of a thin part.
+    return solid((fewer.volume > ENOUGH * volume ? fewer.corners : corners).map((p) => p.map((at, k) => at - Math.max(-TOUCHING / 2, Math.min(TOUCHING / 2, at - middle[k]))) as Vec3))
   }
   // A sprocket is a round middle with a piece for each tooth, so that the bars of a chain fit in between.
   const [{ at, dir, lean }] = gaps
@@ -214,6 +237,35 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
 
   const hulls = new Map([...new Set(model.map((p) => p.part))].map((id) => [id, wrap(pointsIn(library.get(id)!.positions), world)]))
   const solids = new Map([...hulls].map(([id, own]) => [id, solidsOf(library.get(id)!, own, world)]))
+  /** The solid pieces of a part, where it is at the start. */
+  const piecesOf = (p: PlacedPart) => solids.get(p.part)!.map((s) => ({ shape: s.shape, at: vector(placed(p, s.position)), turned: quaternion(compose(p.rotation, s.rotation)) }))
+  /**
+   * The parts of other bodies that each part is in at the start: a shaft is in the holes of a beam, a gear between the teeth of the
+   * next, and anything in a hollow part, which counts as filled in. Pushing those apart would burst the robot, so a part never
+   * touches what it is in. All other parts push each other, also those of two bodies that share a hinge.
+   */
+  const into = new Map<number, Set<number>>()
+  const reach = new Map([...starts.values()].map((p) => [p.id, AXES.map((axis) => spanAlong(p, library.get(p.part)!, axis))]))
+  bodies.forEach((members, a) =>
+    bodies.slice(0, a).forEach((others, b) => {
+      if (isFollowing[a] || isFollowing[b]) return
+      for (const p of members.map((p) => starts.get(p.id)!))
+        for (const q of others.map((q) => starts.get(q.id)!)) {
+          if (reach.get(p.id)!.some(([low, high], k) => low > reach.get(q.id)![k][1] || high < reach.get(q.id)![k][0])) continue
+          if (!piecesOf(p).some((s) => piecesOf(q).some((t) => s.shape.intersectsShape(s.at, s.turned, t.shape, t.at, t.turned)))) continue
+          into.set(p.id, (into.get(p.id) ?? new Set()).add(q.id))
+          into.set(q.id, (into.get(q.id) ?? new Set()).add(p.id))
+        }
+    }),
+  )
+  /** The same for the engine: for each shape that is in others, one of its parts and what those are in. */
+  const inside = new Map<number, { id: number; into: Set<number> }>()
+  /** The engine only asks when it is also given a place for its messages. */
+  const events = new RAPIER.EventQueue(true)
+  const asked = {
+    filterContactPair: (one: number, two: number) => (inside.get(one)?.into.has(inside.get(two)?.id ?? NaN) ? null : RAPIER.SolverFlags.COMPUTE_IMPULSE),
+    filterIntersectionPair: () => true,
+  }
   /** The outermost point of each body. The middle of a wheel or a swinging arm can stay where it is. */
   const tips: Mark[] = []
   /** Where the middle of each body is at the start. Its own coordinates count from there, or what carries others sinks into the floor as it tips. */
@@ -226,12 +278,16 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
     body.setAngularDamping(2) // or wheels rock, and tilted robots sway, for far too long
     if (hasLink) body.setLinearDamping(1) // chain is so light that it would swing for far too long
     body.setSoftCcdPrediction(AHEAD)
-    // One shape for each kind of part is far faster than one for each part, and still puts the weight where it is.
-    for (const [id, same] of Map.groupBy(members, (p) => p.part)) {
-      const pieces = same.flatMap((p) => solids.get(id)!.map((s) => ({ shape: s.shape, at: placed(p, s.position), turned: compose(p.rotation, s.rotation) })))
-      const shape = RAPIER.ColliderDesc.compound(pieces.map((s) => s.shape), pieces.map((s) => vector(s.at)), pieces.map((s) => quaternion(s.turned)))
-      const made = world.createCollider(shape.setMass(massOf(library.get(id)!) * same.length).setFriction(hasLink ? 0.2 : 0.5).setCollisionGroups(TOUCHES.solid).setSolverGroups(0), body)
-      ;((globalThis as any).__ids ??= new Map()).set(made.handle, same.map((p) => p.id))
+    // One shape for each kind of part is far faster than one for each part, and still puts the weight where it is. Only parts that
+    // are in others have shapes of their own, one for all that are in the same, and the engine asks before it lets those touch.
+    for (const same of Map.groupBy(members, (p) => `${p.part} ${[...(into.get(p.id) ?? [])].sort()}`).values()) {
+      const [{ id, part }] = same
+      const pieces = same.flatMap(piecesOf)
+      const shape = RAPIER.ColliderDesc.compound(pieces.map((s) => s.shape), pieces.map((s) => s.at), pieces.map((s) => s.turned))
+      shape.setMass(massOf(library.get(part)!) * same.length).setFriction(hasLink ? 0.2 : 0.5).setCollisionGroups(TOUCHES.solid).setSolverGroups(0)
+      const solid = world.createCollider(shape.setActiveHooks(into.has(id) ? RAPIER.ActiveHooks.FILTER_CONTACT_PAIRS : 0), body)
+      if (into.has(id)) inside.set(solid.handle, { id, into: into.get(id)! })
+      ;((globalThis as any).__ids ??= new Map()).set(solid.handle, same.map((p) => p.id))
     }
     const isOmni = members.some((p) => p.part === OMNI.part)
     function standOn(parts: PlacedPart[], touches: number, grams = 0) {
@@ -255,23 +311,11 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
   // A first step of no length finds what touches, and solids don't push yet. Without it chain is pulled off its teeth before they are felt.
   // Nothing is joined yet: joints come out of such a step with their bodies moving, at up to 400 mm/s from a pose that Motion left,
   // and that can throw an arm further than its motor takes it back.
+  ;(globalThis as any).__hit = { world, held, bodies, RAPIER, inside, into, bodyOf, starts, solids, piecesOf }
   world.timestep = 1e-9
-  world.step()
+  world.step(events, asked)
   world.timestep = STEP
   world.gravity = vector([0, -GRAVITY, 0])
-
-  // Gears mesh and hollow parts count as filled in, so some bodies overlap from the start. They would burst apart, so they never touch.
-  const overlapping = new Map<string, [number, number]>()
-  world.forEachCollider((one) => {
-    if (!one.parent()!.isDynamic()) return
-    world.contactPairsWith(one, (two) => {
-      if (!two.parent()!.isDynamic() || two.handle < one.handle) return
-      const pair = [one, two].map((c) => held.findIndex((body) => body.handle === c.parent()!.handle)) as [number, number]
-      world.contactPair(one, two, (touch) => {
-        for (let i = 0; i < touch.numContacts(); i++) if (touch.contactDist(i) < -TOUCHING) overlapping.set(pair.toSorted().join(), pair)
-      })
-    })
-  })
 
   /** How each body gets from where it is built to its own coordinates. */
   const own = bodies.map(([first], i) => {
@@ -309,12 +353,9 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
     for (const body of piece) rootOf[body] = root
   }
 
-  /** A joint that locks nothing. It keeps two bodies from touching, and can carry a motor, a brake or stops. */
-  const link = (a: number, b: number, onA: Vec3 = [0, 0, 0], onB = onA, axis: Vec3 = [1, 0, 0], locks = 0 as JointAxesMask) => {
-    const joint = world.createImpulseJoint(RAPIER.JointData.generic(vector(onA), vector(onB), vector(axis), locks), held[a], held[b], true)
-    joint.setContactsEnabled(false)
-    return joint
-  }
+  /** A joint that locks nothing. It can carry a motor, a brake or stops. */
+  const link = (a: number, b: number, onA: Vec3 = [0, 0, 0], onB = onA, axis: Vec3 = [1, 0, 0], locks = 0 as JointAxesMask) =>
+    world.createImpulseJoint(RAPIER.JointData.generic(vector(onA), vector(onB), vector(axis), locks), held[a], held[b], true)
   const motors: { hinge: Hinge; joint: RevoluteImpulseJoint; axis: Vec3; angle: number; goal: number; stuck: number; carries: number }[] = []
   for (const hinge of hinges) {
     const { between: [a, b], at, kind, stops } = hinge
@@ -327,10 +368,10 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
       kind === 'ball' ? RAPIER.JointData.spherical(vector(one), vector(two)) : (kind === 'slide' ? RAPIER.JointData.prismatic : RAPIER.JointData.revolute)(vector(one), vector(two), vector(axis))
     const to = tree.get(hinge)
     // In the tree, what carries comes first.
-    if (to === b) world.createMultibodyJoint(between(onA, onB), held[a], held[b], true).setContactsEnabled(false)
-    if (to === a) world.createMultibodyJoint(between(onB, onA), held[b], held[a], true).setContactsEnabled(false)
+    if (to === b) world.createMultibodyJoint(between(onA, onB), held[a], held[b], true)
+    if (to === a) world.createMultibodyJoint(between(onB, onA), held[b], held[a], true)
     const beside = to === undefined ? world.createImpulseJoint(between(onA, onB), held[a], held[b], true) : link(a, b, onA, onB, axis)
-    beside.setContactsEnabled(false)
+    if (kind === 'link') beside.setContactsEnabled(false) // the links of a chain turn in each other
     if (kind === 'ball') continue
     const joint = new (kind === 'slide' ? RAPIER.PrismaticImpulseJoint : RAPIER.RevoluteImpulseJoint)(world.impulseJoints.raw, world.bodies, beside.handle)
     if (kind === 'link' && stops) {
@@ -452,7 +493,6 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
     if (a === b || isFollowing[a] || isFollowing[b]) return []
     const marks = [a, b].map((i, k): Mark => ({ body: held[i], at: spotOn(i, at[k]) }))
     const joint = link(a, b, marks[0].at, marks[1].at)
-    joint.setContactsEnabled(true)
     if (works.leadOf(a) !== works.leadOf(b)) held[togetherWith(a) < togetherWith(b) ? a : b].setLinearDamping(2) // or what hangs on it would swing for far too long
     new RAPIER.PrismaticImpulseJoint(world.impulseJoints.raw, world.bodies, joint.handle).setLimits(0, Math.max(long, distance(placeOf(marks[0]), placeOf(marks[1])))) // one that is too short doesn't pull
     return [{ joint, marks }]
@@ -464,8 +504,6 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
     }
   }
 
-  for (const pair of overlapping.values()) link(...pair)
-  ;(globalThis as any).__hit = { bodies, overlapping, hinges, drives, held, bodyOf, solids, starts, isFollowing, model, RAPIER, world }
   world.forEachCollider((c) => c.setSolverGroups(0xffff_ffff)) // all others push from now on
 
   held.forEach((body, i) => {
@@ -560,7 +598,7 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
         runTreads()
         setTeeth()
         setTies()
-        world.step()
+        world.step(events, asked)
         chains.move()
         quiet += STEP
       }
@@ -585,6 +623,9 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
      */
     middle: (): Vec3 => (lead === undefined ? [0, 0, 0] : poseOf(held[lead]).position),
     /** Frees the memory. Nothing else works after this. */
-    stop: () => world.free(),
+    stop() {
+      world.free()
+      events.free()
+    },
   }
 }

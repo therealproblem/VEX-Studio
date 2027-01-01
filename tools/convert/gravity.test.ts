@@ -365,6 +365,18 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     return gravity.parts()
   }
 
+  // A wheel fills most of the box around it, but the box inside it would let a beam in a third of the way to its middle.
+  test('a beam that is pushed against the rim of a wheel stops there', async () => {
+    const parts: PlacedPart[] = [{ id: 1, part: '228-2536', position: [0, 13.4, 0], rotation: NO_TURN }, { id: 2, part: '228-2500-014', position: [0, 3.175, 60], rotation: turn([1, 0, 0], Math.PI / 2) }]
+    const gravity = await startGravity(parts, [], shapesOf(parts))
+    const [wheel, beam] = wait(gravity, 1).map((p) => p.position)
+    expect(beam[2] - wheel[2]).toBeCloseTo(60, 0)
+    pullBy(gravity, 2, beam, [0, 0, -40], 2)
+    const [pushed, at] = gravity.parts().map((p) => p.position)
+    // The rim is 31.8 from the middle, and half of the beam's box is another 4.1.
+    expect(Math.abs(at[2] - pushed[2] - 35.9)).toBeLessThan(1.5)
+  })
+
   // Its arm is geared down so far that no hand moves it unless the motor gives way, and two of its wheels are geared together.
   test('a hand lifts an arm against its motor and turns a wheel on the spot, and both stay as they are left', async () => {
     const [BRAIN, CLAW, WHEEL] = [96, 253, 10]
@@ -387,6 +399,27 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     expect(Math.abs(risen(turned) - up)).toBeLessThan(2)
     expect(distance(find(turned, BRAIN).position, find(start, BRAIN).position)).toBeLessThan(1)
     expect(gravity.advance(1 / 60)).toBe(false)
+  })
+
+  // What shares a hinge went through each other, so an arm went on through its own robot. The real shapes of these parts meet
+  // at 72.5 degrees one way, a beam of the arm on one of the chassis, and at 15 the other, a standoff on a corner connector.
+  test('an arm stops where it meets its own robot, both ways', async () => {
+    const [BRAIN, ARM, MOTOR] = [134, 63, 53]
+    const parts = read('clawbot', 'src/demos')
+    const gravity = await startGravity(parts, [], shapesOf(parts))
+    /** Which way the beam of the arm lies, as the brain sees it. */
+    const lies = (now: PlacedPart[]) => rotate(inverse(now.find((p) => p.id === BRAIN)!.rotation), rotate(now.find((p) => p.id === ARM)!.rotation, [1, 0, 0]))
+    const start = lies(wait(gravity, 1.5))
+    /** By how many degrees the arm has turned, after waiting. */
+    const turned = (seconds: number) => (Math.acos(dot(lies(wait(gravity, seconds)), start)) * 180) / Math.PI
+    for (const real of [72.5, 15]) {
+      gravity.switchMotor(MOTOR)
+      expect(Math.abs(turned(4) - real)).toBeLessThan(4)
+      expect(gravity.isStalled()).toBe(true)
+      // Against its stop a motor pushes steadily. It hammered on it, and the arm trembled by most of a degree.
+      const after = [1, 2, 3, 4, 5, 6].map(() => turned(0.05))
+      expect(Math.max(...after) - Math.min(...after)).toBeLessThan(0.1)
+    }
   })
 
   // A hand that only held one spot let it swing around, and it came down on its side.
