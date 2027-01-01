@@ -56,6 +56,8 @@ export function turnBetween(from: Vec3, to: Vec3): Quat {
 }
 
 /** Rounds to a millionth of a millimetre, so repeated moves don't build up stray digits. */
+/** The same angle, at most half a turn either way. Teeth go by a `whole` of their own. */
+export const least = (angle: number, whole = 2 * Math.PI) => angle - whole * Math.round(angle / whole)
 export const tidy = (v: Vec3) => v.map((n) => Math.round(n * 1e6) / 1e6 + 0) as Vec3
 
 export const inverse = (q: Quat): Quat => [-q[0], -q[1], -q[2], q[3]]

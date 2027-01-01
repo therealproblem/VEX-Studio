@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
-import { findMeshes, meet } from './gears.ts'
+import { findMeshes, meet, pushOf } from './gears.ts'
 import type { PlacedPart } from './project.ts'
-import { compose, NO_TURN, turn, type Quat, type Vec3 } from './vec.ts'
+import { add, compose, cross, dot, NO_TURN, turn, type Quat, type Vec3 } from './vec.ts'
 
 const [X, Y, Z]: Vec3[] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
 const place = (id: number, part: string, position: Vec3 = [0, 0, 0], rotation: Quat = NO_TURN): PlacedPart => ({ id, part: `228-2500-${part}`, position, rotation })
@@ -36,6 +36,14 @@ describe('gears mesh', () => {
       expect(found).toHaveLength(1)
       expect(meet(found[0]).off).toBeCloseTo(0, 1)
     }
+  })
+
+  test.each(FITS)('%s push each other along one line', (_, a, b, position, rotation) => {
+    const [mesh] = findMeshes([place(1, a), place(2, b, position, rotation)])
+    const [{ ends, step }, { at, dir }] = [meet(mesh), pushOf(mesh)]
+    // How fast each goes there if one tooth a second goes by. A gear that turns on has its next tooth sooner, a rack later.
+    const [one, two] = mesh.teeth.map((t, i) => (t.kind === 'rack' ? step * dot(t.axis, dir) : dot(cross(t.axis, add(at, t.at, -1)), dir) / ends[i].rate))
+    expect(one / two).toBeCloseTo(1, 1)
   })
 })
 

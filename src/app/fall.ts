@@ -1,63 +1,96 @@
-import { layAlong, layCables, waysOf } from '../core/cables.ts'
+import { tethersOf } from '../core/cables.ts'
+import { startCords } from '../core/cords.ts'
 import type { Part } from '../core/part.ts'
 import type { PlacedPart, Project } from '../core/project.ts'
-import { follow } from '../core/snap.ts'
 import type { Vec3 } from '../core/vec.ts'
 
 export type Fall = Awaited<ReturnType<typeof startFall>>
 
-/** Where the parts of a robot are, and the way each cable and rope goes between them. */
+/** Where the parts of a robot are, the way each cable goes between them, and which motors to switch so that those run that did. */
 export interface Stance {
   parts: PlacedPart[]
   ways: Map<number, Vec3[]>
+  clicks: number[]
 }
 
-/** Lets a robot fall until it lies still, and shows it on the way. It starts as it is built, unless it stands in another way. The project itself never changes. */
+/** Moves a robot from picture to picture for as long as anything in it moves, and tells when it gets stuck and when it comes loose. */
+export function createLoop(move: (seconds: number) => boolean, isStuck: () => boolean, onStuck: (isStuck: boolean) => void, onError: (error: unknown) => void) {
+  let frame = 0
+  let last = 0
+  let wasStuck = false
+  function tick(time: number) {
+    try {
+      const isMoving = move(Math.max(0, time - last) / 1000)
+      last = time
+      if (isStuck() !== wasStuck) onStuck((wasStuck = !wasStuck))
+      frame = isMoving ? requestAnimationFrame(tick) : 0
+    } catch (error) {
+      onError(error)
+    }
+  }
+  return {
+    wake() {
+      if (frame) return
+      last = performance.now()
+      frame = requestAnimationFrame(tick)
+    },
+    /** What is still stuck says so again. */
+    remind: () => (wasStuck = false),
+    stop: () => cancelAnimationFrame(frame),
+  }
+}
+
+/**
+ * Puts the weight on a robot, lets it fall and lets its motors run, and shows it. It starts as it is built, unless it stands in
+ * another way. The project itself never changes.
+ */
 export async function startFall(
   { parts: all, cables = [] }: Project,
   library: Map<string, Part>,
   show: (parts: PlacedPart[]) => void,
+  onStuck: (isStuck: boolean) => void,
   onError: (error: unknown) => void,
   stance?: Stance,
 ) {
   const { startGravity } = await import('../core/gravity.ts') // far larger than the rest of the app, so it waits until it is used
-  const { parts, ways } = stance ?? { parts: all.filter((p) => library.has(p.part)), ways: waysOf(cables, all, library) }
-  const plugged = cables.filter((c) => ways.has(c.id))
-  const gravity = await startGravity(parts, library, plugged.map((c) => ({ ends: [c.ends[0].part, c.ends[1].part], path: ways.get(c.id)! })))
-  const drawn = plugged.map((c) => layAlong(c, ways.get(c.id)!, parts, library))
-  const loops = cables.filter((c) => !ways.has(c.id)) // belts and bands stretch along with what they are on
-  const indexOf = new Map(parts.map((p, i) => [p.id, i]))
-
+  const built = all.filter((p) => library.has(p.part))
+  const { parts, ways, clicks } = stance ?? { parts: built, ways: undefined, clicks: [] }
+  const gravity = await startGravity(built, cables, library, parts, tethersOf(cables, all, library))
+  clicks.forEach(gravity.switchMotor)
+  const cords = startCords(all, cables, library, gravity.bodyOf, parts, ways)
   function partsNow(): PlacedPart[] {
     const now = gravity.parts()
-    const paths = gravity.paths()
-    const cords = plugged.map((c, k) => {
-      const [path, i] = [paths[k], indexOf.get(c.ends[0].part)!]
-      return path ? layAlong(c, path, now, library) : follow(drawn[k], parts[i], now[i])
-    })
-    return [...now, ...cords, ...layCables(loops, now, all, library)]
+    return [...now, ...cords.parts(now)]
   }
 
-  let frame = 0
-  let last = performance.now()
   let isBroken = false
-  function tick(time: number) {
-    try {
-      const isMoving = gravity.advance(Math.max(0, time - last) / 1000)
-      last = time
+  const loop = createLoop(
+    (seconds) => {
+      const isMoving = gravity.advance(seconds)
+      const isSettling = cords.move(gravity.parts())
       show(partsNow())
-      if (isMoving) frame = requestAnimationFrame(tick)
-    } catch (error) {
+      return isMoving || isSettling
+    },
+    gravity.isStalled,
+    onStuck,
+    (error) => {
       isBroken = true
       onError(error)
-    }
-  }
-  frame = requestAnimationFrame(tick)
+    },
+  )
+  loop.wake()
 
   return {
     parts: partsNow,
+    motors: gravity.motors,
+    /** Runs a motor, turns it around, and then stops it. Returns whether it has anything to turn. */
+    switchMotor(id: number): boolean {
+      loop.remind()
+      loop.wake()
+      return gravity.switchMotor(id)
+    },
     stop() {
-      cancelAnimationFrame(frame)
+      loop.stop()
       if (!isBroken) gravity.stop()
     },
   }

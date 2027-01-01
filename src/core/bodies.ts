@@ -1,5 +1,4 @@
-import { spanAlong } from './blocking.ts'
-import { findMeshes, TEETH } from './gears.ts'
+import { TEETH } from './gears.ts'
 import type { Part } from './part.ts'
 import type { PlacedPart } from './project.ts'
 import { HALF_PITCH } from './shape.ts'
@@ -43,7 +42,7 @@ export interface Hinge {
   /** Where it is on each of them. Only chain links can be apart, and then they are pulled together. */
   at: [Vec3, Vec3]
   axis: Vec3
-  /** What turns in what. A pin grips its hole and a motor holds its shaft back. */
+  /** What turns in what. */
   kind: 'pin' | 'motor' | 'shaft' | 'ball' | 'link' | 'slide'
   /** How far the second body can turn back and on from where it is, in radians around `axis`, or slide along it. Only chain links and rails have stops. */
   stops: [number, number] | null
@@ -53,8 +52,10 @@ export interface Hinge {
 
 // Lengths are millimetres and masses grams, so a torque of 1e9 is a newton metre.
 export const GRAVITY = 9810
-/** What it takes to turn a hinge. Judged by feel, not measured: a long beam on one pin droops and a short one stays up. Motors that are off never turn. */
-export const GRIP: Record<Hinge['kind'], number> = { shaft: 2e4, ball: 2e4, pin: 5e6, motor: Infinity, link: 0, slide: 0 }
+/** What it takes to turn a hinge, or to slide a rail. Judged by feel, not measured: a long beam on one pin droops and a short one stays up, and a wheel that hangs free stays as it is. Only that of a motor is about what VEX says it can do. */
+export const GRIP: Record<Hinge['kind'], number> = { motor: 4e8, pin: 5e6, shaft: 1e5, ball: 0, link: 0, slide: 1e4 }
+/** Under its weight, what is lighter than this and can't turn its only hinge goes along with what that is on. It would only shake, and take time. In grams. */
+const LIGHT = 2
 
 export interface Bodies {
   /** Parts that move as one. */
@@ -93,10 +94,11 @@ export function createGroups(ids: number[]) {
 }
 
 /**
- * Sorts parts into bodies that move as one, and finds the hinges between them. When a robot is `held` instead of left to
- * its weight, every pin and motor can turn, rails slide in their brackets, and what isn't joined to anything goes along with what it is in.
+ * Sorts parts into bodies that move as one, and finds the hinges between them. While a robot is `isHeld` in the hand instead of
+ * left to its weight, what isn't joined to anything goes along with what it is in. Otherwise what is light goes along with what
+ * it is on, but never what turns others: gears, wheels and what is `belted`.
  */
-export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHeld = false): Bodies {
+export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHeld = false, belted = new Set<number>()): Bodies {
   const byId = new Map(parts.map((p) => [p.id, p]))
   const connectorsOf = (id: number) => library.get(byId.get(id)!.part)!.connectors
   const joints = findJoints(parts, library)
@@ -125,8 +127,7 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHe
         weld(a, b)
       }
     } else if (hole.kind === 'hole') turns('shaft')
-    // shortcut: a motor that is off holds its shaft, however much weighs on it. Upgrade by letting it slip above what a real one can hold.
-    else if (isHeld && hole.kind === 'socket' && byId.get(b)!.part === MOTOR) turns('motor')
+    else if (hole.kind === 'socket' && byId.get(b)!.part === MOTOR) turns('motor')
     else if (hole.size === BALL) turns('ball')
     // A tread belt goes around more than one wheel, and each turns inside it.
     else if (hole.kind === 'tire' && connectorsOf(b).filter((c) => c.kind === 'tire').length > 1) turns('shaft')
@@ -140,7 +141,7 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHe
       if (isAround && p.part !== q.part) turning.push({ a: p.id, b: q.id, at: [p.position, p.position], axis, kind: 'shaft' })
     }
   })
-  const slides = parts.filter((p) => isHeld && SLIDES[p.part]).map((p) => {
+  const slides = parts.filter((p) => SLIDES[p.part]).map((p) => {
     const { isRail, at, along, reach } = SLIDES[p.part]
     return { id: p.id, isRail, at: add(p.position, rotate(p.rotation, at)), axis: rotate(p.rotation, along), up: rotate(p.rotation, [0, 1, 0]), reach }
   })
@@ -167,7 +168,6 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHe
     return Math.abs(dot(a.axis, b.axis)) > 0.999 && (slides ? slides === 2 : distance(flatten(a.at[0], a.axis), flatten(b.at[0], a.axis)) < 0.3)
   }
   const pairOf = (a: number, b: number) => [leadOf(a), leadOf(b)].sort((x, y) => x - y).join()
-  const meshes = isHeld ? [] : findMeshes(parts)
   let between = new Map<string, Turning[]>()
   function weldLocked() {
     for (let isDone = false; !isDone; ) {
@@ -190,12 +190,6 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHe
           weld(one.a, two.to)
           isDone = false
         }
-      }
-      // Nor can two whose teeth mesh. So a motor that is off holds all it is geared to, one gear after the other.
-      for (const { between: [a, b] } of meshes) {
-        if (leadOf(a) === leadOf(b) || !between.has(pairOf(a, b))) continue
-        weld(a, b)
-        isDone = false
       }
     }
   }
@@ -224,29 +218,19 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHe
   }
   weldLocked()
   while (shareLine()) weldLocked()
-  // A pin holds what hangs from it if its weight can't turn it. Many small bodies would only shake, and take longer.
-  // shortcut: something loose that lands on such a part can't turn it either. Upgrade by looking again when bodies touch.
-  const pulls = parts.map((p) => {
-    const low = spanAlong(p, library.get(p.part)!, [0, 1, 0])[0]
-    return { lead: leadOf(p.id), middle: middleOf(p), low, weight: [0, -GRAVITY * masses.get(p.part)!, 0] as Vec3 }
+  const turnsOthers = ({ id, part }: PlacedPart) => TEETH[part] || belted.has(id) || connectorsOf(id).some((c) => c.kind === 'tire' || c.kind === 'rim')
+  const light = isHeld ? [] : [...Map.groupBy(parts, (p) => leadOf(p.id))].flatMap(([lead, body]) => {
+    const [shared, ...more] = [...between.values()].filter(([{ a, b }]) => leadOf(a) === lead || leadOf(b) === lead)
+    const grams = body.reduce((sum, p) => sum + masses.get(p.part)!, 0)
+    if (!shared || more.length || grams > LIGHT || !shared.every((h) => h.kind === 'pin' || h.kind === 'shaft') || body.some(turnsOthers)) return []
+    const [{ a, b, at, axis, kind }] = shared
+    const pull = body.reduce((sum, p) => add(sum, flatten(add(middleOf(p), at[0], -1), axis), GRAVITY * masses.get(p.part)!), [0, 0, 0] as Vec3)
+    return length(pull) < GRIP[kind] ? [{ a, b, body }] : []
   })
-  const pinned = isHeld ? [] : [...between.values()].filter((shared) => shared.every((h) => h.kind === 'pin'))
-  const firm = pinned.filter(([pin, ...rest]) => {
-    const others = [...between.values()].flat().filter((h) => h !== pin && !rest.includes(h))
-    const { leadOf: sideOf, merge } = createGroups(pulls.map((p) => p.lead))
-    for (const { a, b } of others) merge(leadOf(a), leadOf(b))
-    const sides = [pin.a, pin.b].map((id) => sideOf(leadOf(id)))
-    // On a way round, as in a linkage, other joints can turn it too.
-    const torqueOf = (side: number) =>
-      pulls.reduce((sum, { lead, middle, weight }) => (sideOf(lead) === side ? sum + dot(cross(add(middle, pin.at[0], -1), weight), pin.axis) : sum), 0)
-    const lows = sides.map((side) => pulls.reduce((least, { lead, low }) => (sideOf(lead) === side ? Math.min(least, low) : least), Infinity))
-    // The floor would push on the lower side.
-    const hangs = (i: number) => Math.abs(pin.axis[1]) > 0.999 || lows[i] > lows[1 - i] + 1
-    return sides[0] !== sides[1] && sides.some((side, i) => hangs(i) && Math.abs(torqueOf(side)) < GRIP.pin)
-  })
-  for (const [{ a, b }] of firm) weld(a, b)
+  for (const { a, b } of light) weld(a, b)
   weldLocked()
 
+  const isLight = new Set(light.flatMap(({ body }) => body))
   const members = Map.groupBy(parts, (p) => leadOf(p.id))
   const indexOf = new Map([...members.keys()].map((lead, i) => [lead, i]))
   const bodyOf = (id: number) => indexOf.get(leadOf(id))!
@@ -287,7 +271,8 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHe
   }
 
   return {
-    bodies: [...members.values()],
+    // What went along with others because it is light comes last.
+    bodies: [...members.values()].map((body) => [false, true].flatMap((is) => body.filter((p) => isLight.has(p) === is))),
     hinges: [...between.values()].map((shared) => {
       const { a, b, at, axis, kind } = shared.find((h) => h.kind !== 'ball') ?? shared[0]
       const motors = shared.filter((h) => h.kind === 'motor').map((h) => h.b)

@@ -70,7 +70,7 @@ export function tightest(points: Vec3[]): number {
 const surfaces = new WeakMap<Part, Vec3[]>()
 
 /** Points spread over a part's surface, in its own coordinates. */
-function surfaceOf(shape: Part): Vec3[] {
+export function surfaceOf(shape: Part): Vec3[] {
   const known = surfaces.get(shape)
   if (known) return known
   const { positions, indices } = shape

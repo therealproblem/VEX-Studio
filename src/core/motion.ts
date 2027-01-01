@@ -1,14 +1,12 @@
-import { anchorAt, tieOf } from './anchors.ts'
-import { BALL, createGroups, findBodies, isInside, massOf, type Bodies, type Hinge } from './bodies.ts'
+import { massOf, type Hinge } from './bodies.ts'
 import { BRAIN } from './cables.ts'
-import { findMeshes, meet, placeTeeth, TEETH, type Mesh, type Teeth } from './gears.ts'
+import { meet, type Mesh } from './gears.ts'
 import type { Part } from './part.ts'
-import type { Cable, PlacedPart, Pose } from './project.ts'
-import { findJoints, follow, inWorld } from './snap.ts'
-import { add, angleBetween, anySide, compose, cross, distance, dot, flatten, inverse, length, mean, NO_TURN, rotate, times, turn, turnBetween, unit, type Vec3 } from './vec.ts'
+import type { Cable, PlacedPart } from './project.ts'
+import { follow } from './snap.ts'
+import { add, angleBetween, anySide, compose, cross, distance, dot, flatten, inverse, least, length, mean, NO_TURN, rotate, times, turn, unit, type Vec3 } from './vec.ts'
+import { findWorks, runChains, SPEED, type Drive } from './works.ts'
 
-/** How fast motors turn, in radians per second: half a turn, slow enough to follow the gears by eye. */
-const SPEED = Math.PI
 /** How firm goals are, next to joints. */
 const SOFT = 1e-3
 /** What keeps a hinge where it is when nothing moves it, next to joints. Judged by feel. A millimetre on a rail is like a tenth of a radian. */
@@ -44,66 +42,6 @@ const scale = ({ off, on }: Row, by: number): Row => ({ off: off * by, on: on.ma
 const isAlong = (a: Vec3, b: Vec3) => Math.abs(dot(a, b)) > 0.999
 const squares = (list: number[]) => list.reduce((sum, v) => sum + v * v, 0)
 /** The same angle, but at most half a turn. */
-const wrap = (angle: number, whole = 2 * Math.PI) => angle - whole * Math.round(angle / whole)
-
-/** A chain, belt or tread, and the wheels it turns. */
-interface Loop {
-  /** `way` is 1 on those it goes around the way its links go on, and -1 where it passes on their other side. */
-  wheels: { id: number; teeth: Teeth; way: number }[]
-  /** The ids of its links, in order. Only chain has them. */
-  links: number[]
-}
-
-/** Finds what goes around wheels, so that they turn together. */
-function findLoops(parts: PlacedPart[], cables: Cable[], library: Map<string, Part>, { loops, links: following }: Bodies, bodyOf: Map<number, number>): Loop[] {
-  const byId = new Map(parts.map((p) => [p.id, p]))
-  const joints = findJoints(parts, library).map(({ male, female }) => [male, female].map(([id, own]) => ({ id, end: inWorld(library.get(byId.get(id)!.part)!.connectors[own], byId.get(id)!) })))
-  const wheel = (id: number, at: Vec3, axis: Vec3, radius: number, way = 1, count = Math.round(5 * radius), side = anySide(axis)) => ({ id, way, teeth: { kind: 'loop' as const, count, radius, at, axis, side } })
-
-  const next = new Map(following)
-  const left = new Set([...next.keys()].filter((id) => loops.has(bodyOf.get(id)!)))
-  const chains = [...left].flatMap((first): Loop[] => {
-    const links: number[] = []
-    for (let id = first; left.delete(id); id = next.get(id)!) links.push(id)
-    const wheels = new Map<number, Loop['wheels'][0]>()
-    for (const [a, b] of joints) {
-      const [{ id, end }, link] = a.end.lean ? [a, b] : [b, a]
-      const nth = links.indexOf(link.id)
-      if (!end.lean || nth < 0 || wheels.has(id)) continue
-      const middle = byId.get(id)!.position
-      const out = flatten(add(end.at, middle, -1), end.dir)
-      const [from, to] = [links[nth], links[(nth + 1) % links.length]].map((id) => byId.get(id)!.position)
-      const way = Math.sign(dot(cross(out, add(to, from, -1)), end.dir))
-      wheels.set(id, wheel(id, middle, end.dir, length(out), way, Math.round(Math.PI / end.lean), unit(out)))
-    }
-    return [{ wheels: [...wheels.values()], links }]
-  })
-  // The others have no teeth, so theirs are about a millimetre each, and a whole number of them goes around.
-  const belts = cables.flatMap(({ ends, rope }): Loop[] => {
-    if (!rope || tieOf(rope) !== 'belt') return []
-    const on = ends.map(({ part, port }) => ({ part, anchor: anchorAt(byId.get(part), port, rope, library) }))
-    return [{ links: [], wheels: on.flatMap(({ part, anchor }) => (anchor ? [wheel(part, anchor.at, anchor.axis, anchor.radius!)] : [])) }]
-  })
-  // A tread belt is a tire around more than one hub.
-  const tires = joints.filter(([, { end }]) => end.kind === 'tire' && end.lean === undefined && end.size !== BALL)
-  const treads = [...Map.groupBy(tires, ([, { id }]) => id).values()].map((on): Loop => ({ links: [], wheels: on.map(([{ id, end }]) => wheel(id, end.at, end.dir, end.size! / 2)) }))
-  return [...chains, ...belts, ...treads].filter(({ wheels }) => wheels.length > 1)
-}
-
-/** The place and direction of the line between two wheels. */
-function lineOf(a: Teeth, b: Teeth): Pose {
-  const flat = turnBetween([0, 0, 1], a.axis)
-  return { position: a.at, rotation: compose(turn(a.axis, angleBetween(rotate(flat, [1, 0, 0]), add(b.at, a.at, -1), a.axis)), flat) }
-}
-
-/** Where the bar of a chain link is, part of the way to the next one's place. On a sprocket it goes around that. */
-function partWay(from: Vec3, to: Vec3, share: number, wheels: Loop['wheels']): Vec3 {
-  const on = wheels.find(({ teeth: { at, axis, radius } }) => [from, to].every((bar) => Math.abs(length(flatten(add(bar, at, -1), axis)) - radius) < 0.3))
-  if (!on) return add(from, add(to, from, -1), share)
-  const { at, axis } = on.teeth
-  const [a, b] = [from, to].map((bar) => add(bar, at, -1))
-  return add(at, rotate(turn(axis, angleBetween(a, b, axis) * share), a))
-}
 
 export type Motion = ReturnType<typeof startMotion>
 
@@ -112,41 +50,13 @@ export type Motion = ReturnType<typeof startMotion>
  * chain and belt turning what it is on. What is pulled moves, and the heaviest other body of its piece stays where it is.
  */
 export function startMotion(parts: PlacedPart[], cables: Cable[], library: Map<string, Part>) {
-  const byId = new Map(parts.map((p) => [p.id, p]))
-  const found = findBodies(parts, library, true)
-  const { bodies } = found
-  const bodyOf = new Map(bodies.flatMap((body, i) => body.map((p): [number, number] => [p.id, i])))
-  const loops = findLoops(parts, cables, library, found, bodyOf)
-  // The links of a closed chain only follow its sprockets.
-  const joined = found.hinges.filter(({ between: [a], kind }) => kind !== 'link' || !found.loops.has(a))
-
-  /** What gears turn on that aren't on anything yet, so that they can be tried on their own. A rack slides there. */
-  const GROUND = bodies.length
-  /** Whether it is only a shaft that is in nothing else, which holds nothing up. */
-  const isBare = (i: number) => bodies[i].every((p) => library.get(p.part)!.connectors[0]?.kind === 'shaft') && joined.filter((h) => h.between.includes(i)).length === 1
-  const used = new Set(joined.filter((h) => !h.between.some(isBare)).flatMap((h) => h.between))
-  const onLoop = new Map(loops.flatMap(({ wheels }) => wheels.map(({ id, teeth }) => [id, teeth])))
-  const alone = bodies.flatMap((body, i): Hinge[] => {
-    const geared = body.find((p) => TEETH[p.part] || onLoop.has(p.id))
-    if (!geared || used.has(i)) return []
-    const { kind, at, axis } = onLoop.get(geared.id) ?? placeTeeth(TEETH[geared.part][0], geared)
-    const isOnLine = (p: PlacedPart) =>
-      library.get(p.part)!.connectors.map((c) => inWorld(c, p)).some((c) => isAlong(c.dir, axis) && length(flatten(add(c.at, at, -1), axis)) < 0.3)
-    if (!body.every((p) => p === geared || isOnLine(p))) return []
-    // One that sits in a part, like a bevel gear in a differential, turns there and goes along with it.
-    const around = parts.find((p) => used.has(bodyOf.get(p.id)!) && isInside(at, p, library) && !findMeshes([p, geared]).length)
-    return [{ between: [around ? bodyOf.get(around.id)! : GROUND, i], at: [at, at], axis, kind: kind === 'rack' ? 'slide' : 'shaft', stops: null, motors: [] }]
-  })
-  const hinges = [...joined, ...alone]
+  const works = findWorks(parts, cables, library, true)
+  const { bodies, bodyOf, hinges, drives, leadOf, running } = works
 
   const grams = new Map([...new Set(parts.map((p) => p.part))].map((id) => [id, Math.max(0.1, massOf(library.get(id)!))]))
   const masses = [...bodies.map((body) => body.reduce((sum, p) => sum + grams.get(p.part)!, 0)), Infinity]
-  const { leadOf, merge } = createGroups(masses.map((_, i) => i))
-  for (const { between: [a, b] } of hinges) merge(a, b)
   const pieces = [...Map.groupBy(masses.keys(), leadOf).values()]
 
-  /** Which way each hinge is turned by its motors, if it is. */
-  const running = new Map<Hinge, number>()
   /** What stays where it is: the heaviest body of each piece, or the next one while that is pulled. The base of a robot can't be pulled, nor what stays while motors run. */
   function staying(pulled?: number) {
     const isLifted = pulled !== undefined && !running.size && !bodies[pulled].some((p) => p.part === BRAIN)
@@ -155,23 +65,9 @@ export function startMotion(parts: PlacedPart[], cables: Cable[], library: Map<s
   }
   let still = staying()
 
-  const meshes = [
-    ...findMeshes(parts).map((mesh) => ({ ...mesh, rest: 0 })),
-    ...loops.flatMap(({ wheels: [first, ...others], links }) =>
-      others.map((other) => {
-        // All that is in a belt turns the same way, whichever way it was put on. Chain can also pass on the other side.
-        const isSame = !links.length || first.way * other.way * dot(first.teeth.axis, other.teeth.axis) > 0
-        const mesh: Mesh = { teeth: [first.teeth, other.teeth], sides: [1, isSame ? 1 : -1] }
-        return { ...mesh, between: [first.id, other.id], rest: meet(mesh).off }
-      }),
-    ),
-  ]
-    .map((mesh) => ({ ...mesh, between: mesh.between.map((id) => bodyOf.get(id)!) }))
-    .filter(({ between: [a, b] }) => a !== b)
-
   /** Bodies go by the middle of their joints. Turning around it hardly pulls the joints apart. */
   const middles = masses.map((_, i): Vec3 => {
-    const spots = [...hinges.flatMap((h) => (h.between.includes(i) ? [h.at[0]] : [])), ...meshes.flatMap(({ between, teeth }) => teeth.filter((_, end) => between[end] === i).map((t) => t.at))]
+    const spots = [...hinges.flatMap((h) => (h.between.includes(i) ? [h.at[0]] : [])), ...drives.flatMap(({ between, teeth }) => teeth.filter((_, end) => between[end] === i).map((t) => t.at))]
     return spots.length ? mean(spots) : (bodies[i]?.[0].position ?? [0, 0, 0])
   })
   const reaches = middles.map((middle, i) => Math.max(20, ...(bodies[i] ?? []).map((p) => distance(p.position, middle))))
@@ -186,9 +82,9 @@ export function startMotion(parts: PlacedPart[], cables: Cable[], library: Map<s
   const push = (body: number, at: Vec3, dir: Vec3, spin: Vec3 = [0, 0, 0]): Row['on'][0] => [body, [...dir, ...add(cross(add(at, poses[body].position, -1), dir), spin)]]
   const spin = (body: number, axis: Vec3): Row['on'][0] => [body, [0, 0, 0, ...axis]]
 
-  const teethNow = ({ between, teeth }: (typeof meshes)[0]) =>
+  const teethNow = ({ between, teeth }: Drive) =>
     teeth.map((t, i) => ({ ...t, at: place(between[i], t.at), axis: turned(between[i], t.axis), side: turned(between[i], t.side) })) as Mesh['teeth']
-  const meetNow = (mesh: (typeof meshes)[0]) => meet({ sides: mesh.sides, teeth: teethNow(mesh) })
+  const meetNow = (mesh: Drive) => meet({ sides: mesh.sides, teeth: teethNow(mesh) })
 
   /** The equation that a point of one body is as far along a direction as a point of another, which the direction goes with. */
   const level = (a: number, atA: Vec3, dir: Vec3, b: number, atB: Vec3, away = 0) => {
@@ -203,16 +99,16 @@ export function startMotion(parts: PlacedPart[], cables: Cable[], library: Map<s
     return holds.map(([out, dir]) => level(a, add(at[0], out, OUT.joint), dir, b, add(at[1], out, OUT.joint)))
   }
   /** The equation of a mesh: as many teeth of both go by. Whole teeth never matter, so nothing has to be counted. */
-  const holdMesh = (mesh: (typeof meshes)[0]) => {
+  const holdMesh = (mesh: Drive) => {
     const { along, ends, step, off } = meetNow(mesh)
     const on = ends.map(({ spot, axis, rate }, i) => push(mesh.between[i], spot, times(along, i ? 1 : -1), times(axis, (i ? 1 : -1) * rate * step)))
-    return [row(wrap(off - mesh.rest, 1) * step, ...on)]
+    return [row(least(off - mesh.rest, 1) * step, ...on)]
   }
   /** How far a hinge has turned or slid on from there. */
   const goneFrom = (from: number, { between: [a, b], at, axis, kind }: Hinge): Row => {
     if (kind === 'slide') return level(a, at[0], axis, b, at[1], from)
     const [dir, side] = [turned(a, axis), anySide(axis)]
-    return row(wrap(angleBetween(turned(a, side), turned(b, side), dir) - from), spin(b, dir), spin(a, times(dir, -1)))
+    return row(least(angleBetween(turned(a, side), turned(b, side), dir) - from), spin(b, dir), spin(a, times(dir, -1)))
   }
   /** Keeps a hinge where it is now, as firmly as this. */
   function keep(hinge: Hinge, firm: number): Joint {
@@ -231,25 +127,13 @@ export function startMotion(parts: PlacedPart[], cables: Cable[], library: Map<s
     const isPair = (a: (typeof arms)[0], b: typeof a) => isAlong(a.axis, b.axis) && distance(a.way, b.way) < APART.play && [a.way, flatten(add(b.at[0], a.at[0], -1), a.axis)].every((way) => length(way) > 1)
     return list.filter((a, i) => list.slice(i + 1).some((b) => isPair(a, b))).slice(0, 1).map((h) => keep(h, OUT.joint))
   })
-  /** How far along a rack gears can go, from its middle. More racks in a row count as one. */
-  const lengthOf = (body: number, { at, axis }: Teeth): [number, number] => {
-    const racks = bodies[body].flatMap((p) => (TEETH[p.part] ?? []).map((t) => placeTeeth(t, p))).filter((t) => t.kind === 'rack' && isAlong(t.axis, axis))
-    const row = racks.map((t) => ({ away: add(t.at, at, -1), reach: t.reach! })).filter(({ away }) => length(flatten(away, axis)) < 0.3)
-    return [Math.min(...row.map((r) => dot(r.away, axis) - r.reach)), Math.max(...row.map((r) => dot(r.away, axis) + r.reach))]
-  }
   /** Where rails and racks end. Each has an equation for both, which says how far past it they are. */
-  const ends = [
-    ...hinges.flatMap(({ between, at, axis, kind, stops }) => (kind === 'slide' && stops ? [{ between, at, axis, stops }] : [])),
-    ...meshes.flatMap(({ between: [a, b], teeth: [t, u] }) => {
-      if (t.kind === 'rack') return [{ between: [a, b], at: [t.at, u.at], axis: t.axis, stops: lengthOf(a, t) }]
-      return u.kind === 'rack' ? [{ between: [b, a], at: [u.at, t.at], axis: u.axis, stops: lengthOf(b, u) }] : []
-    }),
-  ].map(({ between: [a, b], at, axis, stops }) => ({
+  const ends = works.ends.map(({ between: [a, b], at, axis, stops }) => ({
     between: [a, b],
     rows: () => [scale(level(a, at[0], axis, b, at[1], stops[0]), -1), level(a, at[0], axis, b, at[1], stops[1])],
   }))
 
-  const [looped, toothed] = [true, false].map((isLoop) => meshes.filter(({ teeth: [t] }) => (t.kind === 'loop') === isLoop).map((mesh) => ({ mesh, between: mesh.between, rows: () => holdMesh(mesh) })))
+  const [looped, toothed] = [true, false].map((isLoop) => drives.filter(({ teeth: [t] }) => (t.kind === 'loop') === isLoop).map((mesh) => ({ mesh, between: mesh.between, rows: () => holdMesh(mesh) })))
   const always: Joint[] = [...hinges.map((h) => ({ between: h.between, rows: () => holdHinge(h) })), ...levels, ...looped]
 
   /** Where the bodies were before they last moved. */
@@ -377,23 +261,8 @@ export function startMotion(parts: PlacedPart[], cables: Cable[], library: Map<s
   always.push(...toothed)
   last = poses
 
-  /** Chains go on by as many links as their first sprocket has turned by teeth. */
-  const chains = loops.flatMap(({ wheels, links }) => {
-    const mesh = meshes.find(({ teeth }) => teeth[0] === wheels[0].teeth)
-    if (!links.length || !mesh) return []
-    /** What goes along with a link: its body, and all that hangs on that. */
-    const carried = (body: number) => bodies.flatMap((own, i) => (i === body || (leadOf(i) === leadOf(body) && leadOf(i) !== leadOf(mesh.between[0])) ? own : []))
-    return [{ links: links.map((id) => ({ link: byId.get(id)!, along: carried(bodyOf.get(id)!) })), wheels, mesh, way: wheels[0].way, start: lineOf(...mesh.teeth), at: meet(mesh).ends[0].phase, travel: 0 }]
-  })
-  const onChain = new Set(chains.flatMap(({ links }) => links.flatMap(({ along }) => along.map((p) => p.id))))
-  function moveChains() {
-    for (const chain of chains) {
-      const { phase } = meetNow(chain.mesh).ends[0]
-      chain.travel -= chain.way * wrap(phase - chain.at, chain.mesh.teeth[0].count)
-      chain.at = phase
-    }
-  }
-  moveChains()
+  const chains = runChains(parts, works, teethNow)
+  chains.move()
 
   /** The goal that a spot of a body gets somewhere. */
   const pull = (body: number, start: Vec3, to: Vec3) => XYZ.map((k) => row(SOFT * dot(add(place(body, start), to, -1), k), push(body, place(body, start), times(k, SOFT))))
@@ -405,10 +274,10 @@ export function startMotion(parts: PlacedPart[], cables: Cable[], library: Map<s
     canMove(id?: number): boolean {
       if (id === undefined) return hinges.length > 0
       const body = bodyOf.get(id)
-      return body !== undefined && !onChain.has(id) && !staying(body).has(body)
+      return body !== undefined && !chains.ids.has(id) && !staying(body).has(body)
     },
-    /** One motor of each hinge that has any. */
-    motors: hinges.flatMap((h) => h.motors.slice(0, 1)),
+    motors: works.motors,
+    clicks: works.clicks,
 
     /** A spot on a part, as where it was at the start. */
     spotIn(id: number, at: Vec3): Vec3 {
@@ -442,18 +311,9 @@ export function startMotion(parts: PlacedPart[], cables: Cable[], library: Map<s
     /** Whether a motor runs but what it turns can't move. A hand may hold it back. */
     isStalled: () => isStalled,
 
-    /** Runs the hinge that a motor turns, turns it around, and then stops it. Returns whether it has one. */
-    switchMotor(id: number): boolean {
-      const hinge = hinges.find((h) => h.motors.includes(id))
-      if (!hinge) return false
-      // Whichever way the shaft is in, it starts counterclockwise for who looks at the socket.
-      const motor = parts.find((p) => p.id === hinge.motors[0])!
-      const { dir } = inWorld(library.get(motor.part)!.connectors.find((c) => c.kind === 'socket')!, motor)
-      const first = dot(dir, hinge.axis) > 0 === (hinge.between[0] === bodyOf.get(motor.id)) ? 1 : -1
-      if (running.get(hinge) === -first) running.delete(hinge)
-      else running.set(hinge, running.has(hinge) ? -first : first)
-      return true
-    },
+    switchMotor: works.switchMotor,
+    /** Which body each part is in. What is in one moves as one. */
+    bodyOf,
 
     /** Moves on by this long. A held spot is pulled to where it is wanted. Returns whether there is more to come. */
     advance(seconds: number, hold: { id: number; at: Vec3; to: Vec3 } | null): boolean {
@@ -479,25 +339,14 @@ export function startMotion(parts: PlacedPart[], cables: Cable[], library: Map<s
       isStalled = !hold && seconds > 0 && turns.some(({ hinge, to }) => Math.abs(goneFrom(to, hinge).off) > 0.9 * SPEED * seconds)
       const hasMoved = poses.some(({ position, rotation }, i) => distance(position, before[i].position) > 1e-3 || rotation.some((v, k) => Math.abs(v - before[i].rotation[k]) > 1e-5))
       if (hasMoved || !hold) last = before // a hand that pauses goes on the same way
-      moveChains()
+      chains.move()
       return running.size > 0 || hasMoved
     },
 
     /** Where all parts are now, in the order they came. */
     parts(): PlacedPart[] {
-      const now = new Map(bodies.flatMap((body, i) => body.map((p) => [p.id, follow(p, { position: middles[i], rotation: NO_TURN }, poses[i])])))
-      for (const { links, wheels, mesh, start, travel } of chains) {
-        const line = lineOf(...teethNow(mesh))
-        const [whole, rest] = [Math.floor(travel), travel - Math.floor(travel)]
-        const from = (i: number) => links.at((i + whole) % links.length)!.link
-        const bars = links.map((_, i) => partWay(from(i).position, from(i + 1).position, rest, wheels))
-        links.forEach(({ link, along }, i) => {
-          // The other end of each is on the bar of the one before.
-          const [was, is] = [add(from(i).position, from(i - 1).position, -1), add(bars[i], bars.at(i - 1)!, -1)].map(unit)
-          const pose = { position: bars[i], rotation: compose(turnBetween(was, is), from(i).rotation) }
-          for (const p of along) now.set(p.id, follow(follow(p, link, pose), start, line))
-        })
-      }
+      const held = bodies.flatMap((body, i) => body.map((p) => follow(p, { position: middles[i], rotation: NO_TURN }, poses[i])))
+      const now = new Map([...held, ...chains.parts()].map((p) => [p.id, p]))
       return parts.map((p) => now.get(p.id)!)
     },
   }

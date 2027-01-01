@@ -1,12 +1,12 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
+import { spanAlong } from '../../src/core/blocking.ts'
 import { findBodies } from '../../src/core/bodies.ts'
 import { startGravity } from '../../src/core/gravity.ts'
 import { startMotion } from '../../src/core/motion.ts'
 import type { Part } from '../../src/core/part.ts'
 import { parseProject, type PlacedPart } from '../../src/core/project.ts'
-import { inWorld, join } from '../../src/core/snap.ts'
-import { add, compose, cross, distance, dot, NO_TURN, rotate, turn, type Quat, type Vec3 } from '../../src/core/vec.ts'
+import { add, compose, cross, distance, dot, least, NO_TURN, rotate, turn, type Vec3 } from '../../src/core/vec.ts'
 import { bigRobot } from '../big-robot.ts'
 
 // The VEX files stay off git, so these checks only run where the parts have been converted.
@@ -18,12 +18,13 @@ const shapesOf = (parts: PlacedPart[]) =>
   new Map([...new Set(parts.map((p) => p.part))].map((id): [string, Part] => [id, JSON.parse(readFileSync(`${folder}/${id}.json`, 'utf8'))]))
 
 /** Where the parts are once they lie still, or after `limit` seconds. */
-async function letFall(parts: PlacedPart[], limit = 8) {
-  const gravity = await startGravity(parts, shapesOf(parts))
+async function letFall(parts: PlacedPart[], limit = 8, now = parts) {
+  const gravity = await startGravity(parts, [], shapesOf(parts), now)
   let isStill = false
   for (let frame = 0; frame < limit * 60 && !isStill; frame++) isStill = !gravity.advance(1 / 60)
   const byId = new Map(gravity.parts().map((p) => [p.id, p]))
-  return { at: (id: number) => byId.get(id)!.position, turned: (id: number) => byId.get(id)!.rotation, areOne: gravity.areOne, isStill }
+  const areOne = (a: number, b: number) => gravity.bodyOf.get(a) === gravity.bodyOf.get(b)
+  return { at: (id: number) => byId.get(id)!.position, turned: (id: number) => byId.get(id)!.rotation, areOne, isStill }
 }
 
 describe.skipIf(!existsSync(folder))('gravity', () => {
@@ -34,7 +35,7 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     const { at, areOne, isStill } = await letFall(raised(drivetrain, up))
     expect(isStill).toBe(true)
     const axles = drivetrain.filter((p) => !areOne(p.id, CHASSIS) && p.part === '228-2500-2238')
-    expect(axles).toHaveLength(2) // the other two are in motors, which hold them
+    expect(axles).toHaveLength(4)
     for (const p of [...axles, ...drivetrain.filter((p) => areOne(p.id, CHASSIS))]) {
       expect(Math.abs(at(p.id)[1] - p.position[1])).toBeLessThan(1)
       expect(Math.abs(distance(at(p.id), at(CHASSIS)) - distance(p.position, drivetrain.find((q) => q.id === CHASSIS)!.position))).toBeLessThan(0.5)
@@ -53,9 +54,9 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     for (const p of bigRobot().parts) expect(distance(at(p.id), p.position)).toBeLessThan(15)
   })
 
-  test('2,015 parts fall as one solid with two loose wheels, and hardly move', async () => {
+  test('2,019 parts fall as one solid on four wheels, and hardly move', async () => {
     const { parts } = bigRobot()
-    expect(findBodies(parts, shapesOf(parts)).bodies.map((b) => b.length).sort((a, b) => b - a)).toEqual([2007, 4, 4])
+    expect(findBodies(parts, shapesOf(parts)).bodies.map((b) => b.length).sort((a, b) => b - a)).toEqual([2003, 4, 4, 4, 4])
     const { at, isStill } = await letFall(parts, 3)
     expect(isStill).toBe(true)
     for (const p of parts) expect(distance(at(p.id), p.position)).toBeLessThan(5)
@@ -83,23 +84,24 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     expect(Math.abs(at(2)[1] - 9.525)).toBeLessThan(1)
   })
 
-  test('a pin holds a beam unless its weight can turn it', () => {
-    const [BEAM, PIN] = ['228-2500-026', '228-2500-060']
-    const library = shapesOf([BEAM, PIN].map((part) => ({ id: 0, part, position: [0, 0, 0], rotation: NO_TURN })))
-    const plain = { view: [0, 0, -1] as Vec3, flip: false, spin: 0 }
-    /** Two beams, end to end on one pin. */
-    const pair = (rotation: Quat) => {
-      const first: PlacedPart = { id: 1, part: BEAM, position: [0, 200, 0], rotation }
-      const holes = library.get(BEAM)!.connectors.filter((c) => c.kind === 'hole').sort((a, b) => a.at[0] - b.at[0])
-      const end = inWorld(holes.at(-1)!, first)
-      const pose = { position: [0, 0, 0] as Vec3, rotation: NO_TURN }
-      const pin: PlacedPart = { id: 2, part: PIN, ...join(library.get(PIN)!.connectors[0], pose, end, plain) }
-      const free = library.get(PIN)!.connectors.map((c) => inWorld(c, pin)).find((c) => distance(c.at, end.at) > 1)!
-      const second: PlacedPart = { id: 3, part: BEAM, ...join(holes[0], { position: [0, 0, 0], rotation }, free, plain) }
-      return findBodies([first, pin, second], library)
+  const lay = (id: number, part: string, position: Vec3, rotation = NO_TURN): PlacedPart => ({ id, part: part.length > 4 ? part : `228-2500-${part}`, position, rotation })
+  const [UPRIGHT, FORWARD] = [turn([0, 0, 1], Math.PI / 2), turn([1, 0, 0], -Math.PI / 2)]
+  /** Two plates that stand up, held apart by standoffs. All else is on the front one, with its holes at y = 76.1 plus or minus 6.35, 19.05 and so on. */
+  const stand = [
+    ...[0, -57.15].map((z, i) => lay(1 + i, '059', [0, 76.1, z])),
+    ...[-57.15, 57.15].flatMap((x) => [18.95, 133.25].map((y): Vec3 => [x, y, -3.175])).map((at, i) => lay(3 + i, '070', at)),
+  ]
+
+  test('a pin holds a beam unless its weight can turn it', async () => {
+    /** How far the middle of a beam sinks that is on one pin at its end. */
+    const sinks = async (beam: string, reach: number) => {
+      const parts = [...stand, lay(7, '060', [6.35, 133.25, 3.175]), lay(8, beam, [6.35 + reach, 133.25, 6.35])]
+      const { at, areOne } = await letFall(parts, 3)
+      expect([areOne(1, 7), areOne(1, 8)]).toEqual([true, false])
+      return 133.25 - at(8)[1]
     }
-    expect(pair(NO_TURN).hinges.map((h) => h.kind)).toEqual(['pin'])
-    expect(pair(turn([1, 0, 0], Math.PI / 2)).bodies).toHaveLength(1)
+    expect(await sinks('006', 38.1)).toBeLessThan(0.3)
+    expect(await sinks('014', 95.25)).toBeGreaterThan(50)
   })
 
   test('a triangle on single pins is one solid, and a square can still fold', () => {
@@ -126,21 +128,19 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     expect(findBodies(parts, shapesOf(parts)).bodies).toHaveLength(1)
   })
 
-  test('a cable between loose parts falls with them and stays plugged in', async () => {
-    const parts: PlacedPart[] = [
-      { id: 1, part: '228-2540', position: [0, 250, 0], rotation: NO_TURN },
-      { id: 2, part: '228-2560', position: [150, 200, 60], rotation: NO_TURN },
-    ]
-    const path: Vec3[] = [[40, 260, 30], [80, 280, 80], [130, 170, 60]]
-    const long = (way: Vec3[]) => way.slice(1).reduce((sum, p, i) => sum + distance(p, way[i]), 0)
-    const gravity = await startGravity(parts, shapesOf(parts), [{ ends: [1, 2], path }, { ends: [1, 1], path }])
-    for (let frame = 0; frame < 480 && gravity.advance(1 / 60); frame++);
-    const [loose, carried] = gravity.paths()
-    expect(carried).toBeNull()
-    expect(long(loose!)).toBeLessThan(long(path) * 1.05)
-    expect(Math.min(...loose!.map((p) => p[1]))).toBeGreaterThan(-5)
-    const ends = gravity.parts().map((p, i) => distance(i ? loose!.at(-1)! : loose![0], p.position) - distance(i ? path[2] : path[0], parts[i].position))
-    for (const drift of ends) expect(Math.abs(drift)).toBeLessThan(0.5)
+  test('a motor that is only plugged in hangs on its cable, and a slack one pulls at nothing', async () => {
+    const [CLAW, MOTOR] = [159, 900]
+    const { parts, cables = [] } = parseProject(readFileSync('src/demos/clawbot.json', 'utf8'))
+    const claw = parts.find((p) => p.id === CLAW)!.position
+    const robot: PlacedPart[] = [...parts, { id: MOTOR, part: '228-2560', position: add(claw, [0, -150, 60]), rotation: NO_TURN }]
+    for (const long of [170, 600]) {
+      const gravity = await startGravity(robot, cables, shapesOf(robot), robot, [{ between: [CLAW, MOTOR], at: [claw, robot.at(-1)!.position], long }])
+      for (let frame = 0; frame < 600; frame++) gravity.advance(1 / 60)
+      const [held, hung] = [CLAW, MOTOR].map((id) => gravity.parts().find((p) => p.id === id)!.position)
+      expect(distance(held, claw)).toBeLessThan(long === 170 ? 5 : 0.5) // its own motor gives a little under the weight
+      if (long === 170) expect(Math.abs(distance(held, hung) - long)).toBeLessThan(1)
+      else expect(hung[1]).toBeLessThan(60)
+    }
   })
 
   // Two plates stand up with a shaft and a sprocket at each end between them, and chain around both. The links come last.
@@ -163,7 +163,7 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     const top: Vec3 = [0, 12, 0]
     motion.advance(1 / 60, { id: WHEEL, at: motion.spotIn(WHEEL, add(middle, top)), to: add(middle, rotate(turn([0, 0, 1], -Math.PI / 16), top)) })
     const left = motion.parts()
-    const { at } = await letFall(left)
+    const { at } = await letFall(drive, 8, left)
     for (const p of left) expect(distance(at(p.id), p.position)).toBeLessThan(4)
   })
 
@@ -215,6 +215,164 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     const gears = ['228-2500-214', '228-2500-213'].map((part, i): PlacedPart => ({ id: i + 1, part, position: [i * 25.4, 30, 0], rotation: NO_TURN }))
     const { at } = await letFall(gears, 0.05)
     expect(distance(at(1), at(2))).toBeCloseTo(25.4, 0)
+  })
+
+  const [RACK, BRACKET, MOTOR] = [7, 8, 12]
+  /** A rack that stands up in its bracket. In front of that is a motor with a pinion for it. */
+  const rail = [lay(BRACKET, '1469', [-3.175, 114.2, 9.525], UPRIGHT), lay(RACK, '1472', [-3.175, 114.2, 9.525], UPRIGHT), ...[9, 10].map((id, i) => lay(id, '060', [6.35, 107.85 + 12.7 * i, 3.175]))]
+  const driven = [...rail, lay(11, '213', [-12.7, 114.2, 12.575]), lay(MOTOR, '228-2560', [-3.175, 114.2, 15.875], FORWARD), lay(13, '078', [-12.7, 114.2, 6.225]), ...[14, 15].map((id, i) => lay(id, '060', [6.35, 107.85 + 12.7 * i, 15.875]))]
+
+  test('a rack slides down to where its bracket ends', async () => {
+    const { at, isStill } = await letFall([...stand, ...rail])
+    expect(isStill).toBe(true)
+    const [x, y, z] = add(at(RACK), at(BRACKET), -1)
+    expect(y).toBeCloseTo(-23.2, 0)
+    expect(Math.hypot(x, z)).toBeLessThan(0.1)
+  })
+
+  test('a motor holds a rack up by its pinion, takes it to its end, and says that it is stuck there', async () => {
+    const parts = [...stand, ...driven]
+    const gravity = await startGravity(parts, [], shapesOf(parts))
+    /** How high the rack is above the middle of its bracket after a second more. */
+    const wait = () => {
+      for (let i = 0; i < 60; i++) gravity.advance(1 / 60)
+      const [rack, bracket] = [RACK, BRACKET].map((id) => gravity.parts().find((p) => p.id === id)!.position)
+      return rack[1] - bracket[1]
+    }
+    expect(wait()).toBeCloseTo(0, 1)
+    expect(gravity.motors).toEqual([MOTOR])
+    gravity.switchMotor(MOTOR)
+    // Half a turn a second, with 12 teeth on racks that have 23 on 76.2 mm.
+    const one = wait()
+    expect(Math.abs(one)).toBeCloseTo((6 * 76.2) / 23, 0)
+    expect(gravity.isStalled()).toBe(false)
+    expect(wait() / Math.sign(one)).toBeCloseTo(23.1, 0)
+    expect(gravity.isStalled()).toBe(true)
+    gravity.switchMotor(MOTOR)
+    expect(wait() / Math.sign(one)).toBeCloseTo(23.1 - 19.9, 0)
+    expect(gravity.isStalled()).toBe(false)
+  })
+
+  test('a robot drives as far as its wheels roll', async () => {
+    const gravity = await startGravity(drivetrain, [], shapesOf(drivetrain))
+    const [left, right] = gravity.motors
+    for (const id of [left, right, right]) gravity.switchMotor(id) // so that both sides go the same way
+    for (let i = 0; i < 120; i++) gravity.advance(1 / 60)
+    const [x, up, z] = add(gravity.parts()[0].position, drivetrain[0].position, -1)
+    // One turn of a wheel in two seconds.
+    expect(Math.hypot(x, z) / 200).toBeCloseTo(1, 1)
+    expect(Math.abs(up)).toBeLessThan(1)
+  })
+
+  // One has a belt around two hubs on each side, the other links around two sprockets.
+  test.each(['belts', 'links'])('a tank stands on its treads, goes as fast as they do, and turns when they go opposite ways: %s', async (kind) => {
+    const [reach, low, wheel, radius] = kind === 'belts' ? [38.1, 12.6, '1950', 16.1] : [44.45, 18.95, '233', 16.27]
+    /** Fourteen links to the left along the top, eight around the sprocket, and the same back again. */
+    const links = (first: number, z: number) => {
+      let at: Vec3 = [reach, low + radius, z]
+      return Array.from({ length: 44 }, (_, i) => {
+        const way = turn([0, 0, 1], Math.PI * (Math.floor(i / 22) + 1 + (i % 22 < 14 ? 0 : (2 * (i % 22) - 27) / 16)))
+        at = add(at, rotate(way, [UP, 0, 0]))
+        return lay(first + i, TREAD, at, compose(way, turn([Math.SQRT1_2, 0, Math.SQRT1_2], Math.PI)))
+      })
+    }
+    const tank = [1, -1].flatMap((side) => {
+      const [first, z] = side > 0 ? [100, 0] : [200, -57.15]
+      return [
+        lay(first, '228-2560', [9.525 - side * reach, low, z - side * 3.301], turn([1, 0, 0], (side * Math.PI) / 2)),
+        ...[-6.35, 6.35].map((by, i) => lay(first + 1 + i, '060', [by - side * reach, low + by, z - side * 3.175])),
+        ...[-reach, reach].flatMap((x, i) => [lay(first + 3 + i, '120', [x, low, z + side * 15.875]), lay(first + 5 + i, wheel, [x, low, z + side * 19.05], turn([1, 0, 0], side > 0 ? Math.PI : 0))]),
+        ...(kind === 'belts' ? [lay(first + 10, '228-2500-1960-1950', [0, low, z + side * 28.575])] : links(first + 10, z + side * 19.05)),
+      ]
+    })
+    const parts = [...stand, ...tank]
+    const library = shapesOf(parts)
+    const gravity = await startGravity(parts, [], library)
+    const lowest = (of: (id: number) => boolean) => Math.min(...gravity.parts().filter((p) => of(p.id)).map((p) => spanAlong(p, library.get(p.part)!, [0, 1, 0])[0]))
+    /** How far it goes in two seconds, and which way it then faces, in radians. */
+    const drive = () => {
+      const from = gravity.parts()[0]
+      for (let i = 0; i < 120; i++) gravity.advance(1 / 60)
+      const to = gravity.parts()[0]
+      return [distance(from.position, to.position), Math.abs(dot(rotate(from.rotation, [0, 0, 1]), rotate(to.rotation, [1, 0, 0])))]
+    }
+    drive()
+    expect(Math.abs(lowest((id) => id % 100 >= 10))).toBeLessThan(1.5)
+    expect(lowest((id) => id % 100 < 10)).toBeGreaterThan(1.5)
+
+    const [front, back] = gravity.motors
+    for (const id of [front, back, back]) gravity.switchMotor(id)
+    const [far, turned] = drive()
+    expect(far / (2 * Math.PI * radius)).toBeCloseTo(1, 1)
+    expect(turned).toBeLessThan(0.05)
+    gravity.switchMotor(front)
+    expect(drive()[1]).toBeGreaterThan(0.7)
+  })
+
+  test('an arm goes on from where Motion left it, with its motor on, and stays where that stops', async () => {
+    const [CLAW, SHOULDER] = [210, 114]
+    const parts = read('clawbot-gen1', 'src/demos')
+    const heightIn = (parts: PlacedPart[]) => parts.find((p) => p.id === CLAW)!.position[1]
+    const motion = startMotion(parts, [], shapesOf(parts))
+    motion.switchMotor(SHOULDER)
+    for (let i = 0; i < 60; i++) motion.advance(1 / 60, null)
+    const left = motion.parts()
+    const up = heightIn(left) - heightIn(parts)
+    expect(Math.abs(up)).toBeGreaterThan(20)
+
+    const gravity = await startGravity(parts, [], shapesOf(parts), left)
+    expect(heightIn(gravity.parts()) - heightIn(left)).toBeCloseTo(0, 1)
+    for (const id of motion.clicks()) gravity.switchMotor(id)
+    for (let i = 0; i < 30; i++) gravity.advance(1 / 60)
+    const now = heightIn(gravity.parts())
+    expect((now - heightIn(left)) / up).toBeGreaterThan(0.3)
+    for (const id of [SHOULDER, SHOULDER]) gravity.switchMotor(id) // the other way around, then off
+    for (let i = 0; i < 120; i++) gravity.advance(1 / 60)
+    expect(Math.abs(heightIn(gravity.parts()) - now)).toBeLessThan(2)
+  })
+
+  test('gears turn a wheel 25 times as fast as their motor', async () => {
+    const spot = (i: number, z: number): Vec3 => [-44.45 + 38.1 * i, 82.45, z]
+    const [SLOW, FAST] = [12, 21]
+    const parts = [
+      ...stand.map((p) => (p.id === 1 ? p : { ...p, position: add(p.position, [0, 0, p.id === 2 ? 114.3 : 57.15]) })),
+      lay(7, '228-2560', add(spot(0, -3.301), [9.525, 0, 0]), turn([1, 0, 0], Math.PI / 2)), lay(8, '060', add(spot(0, -3.175), [6.35, 6.35, 0])), lay(9, '060', add(spot(0, -3.175), [-6.35, -6.35, 0])),
+      ...[0, 1, 2].map((i) => lay(10 + i * 5, '120', spot(i, 15.875))), lay(SLOW, '215', spot(0, 6.35)),
+      lay(16, '213', spot(1, 6.35)), lay(17, '215', spot(1, 12.7)), lay(22, '213', spot(2, 12.7)), lay(FAST, '164', spot(2, 31.75)),
+    ]
+    const gravity = await startGravity(parts, [], shapesOf(parts))
+    gravity.switchMotor(7)
+    const turned = [0, 0]
+    const angles = () => [SLOW, FAST].map((id) => 2 * Math.atan2(...(([, , z, w]) => [z, w] as const)(gravity.parts().find((p) => p.id === id)!.rotation)))
+    let before = angles()
+    for (let i = 0; i < 240; i++) {
+      gravity.advance(1 / 120)
+      const now = angles()
+      now.forEach((a, k) => (turned[k] += least(a - before[k])))
+      before = now
+    }
+    expect(Math.abs(turned[0]) / Math.PI).toBeCloseTo(2, 1)
+    expect(turned[1] / turned[0]).toBeCloseTo(25, 0)
+  })
+
+  // The engine turned a robot around the wrong point once, so that its wheels went 45 mm into the floor.
+  test('a robot that tips over stays on top of the floor', async () => {
+    const library = shapesOf(drivetrain)
+    const over = turn([1, 0, 0], 1.13)
+    const tipped = drivetrain.map((p): PlacedPart => ({ ...p, position: rotate(over, p.position), rotation: compose(over, p.rotation) }))
+    const lowest = (parts: PlacedPart[]) => Math.min(...parts.map((p) => spanAlong(p, library.get(p.part)!, [0, 1, 0])[0]))
+    const gravity = await startGravity(raised(tipped, 5 - lowest(tipped)), [], library)
+    for (let frame = 0; frame < 60; frame++) {
+      gravity.advance(1 / 60)
+      expect(lowest(gravity.parts())).toBeGreaterThan(-3)
+    }
+  })
+
+  test('what is too light to matter goes along with what it is on, but not what a belt turns', () => {
+    const [SHAFT, PULLEY] = [7, 8]
+    const parts = [...stand, lay(SHAFT, '117', [6.35, 82.45, 3.175]), lay(PULLEY, '163', [6.35, 82.45, 6.35])]
+    const bodies = (belted?: Set<number>) => findBodies(parts, shapesOf(parts), false, belted).bodies.map((b) => b.length)
+    expect([bodies(), bodies(new Set([PULLEY]))]).toEqual([[8], [6, 2]])
   })
 
   test('nothing to drop is fine', async () => {

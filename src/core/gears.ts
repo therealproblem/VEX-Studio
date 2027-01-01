@@ -1,5 +1,5 @@
 import type { PlacedPart, Pose } from './project.ts'
-import { add, angleBetween, anySide, cross, dot, flatten, length, rotate, times, unit, type Vec3 } from './vec.ts'
+import { add, angleBetween, anySide, cross, dot, flatten, length, mean, rotate, times, unit, type Vec3 } from './vec.ts'
 
 /**
  * Teeth on a part. Lengths are millimetres. Teeth `out` of a rim or `in` a ring mesh side by side, and those on a `face`
@@ -128,6 +128,34 @@ export function meet({ teeth: [a, b], sides }: Mesh) {
   const slides = a.kind === 'loop' ? (a.radius - sides[1] * b.radius) / length(flatten(line, a.axis)) : 1
   const off = ends[0].phase - ends[1].phase + aside / step - 0.5
   return { along: times(along, slides), ends, spots, step, off: off - Math.round(off) }
+}
+
+/** The line on which two sets of teeth push each other. It passes each axis as far off as makes both turn as their teeth say. */
+export function pushOf(mesh: Mesh): { at: Vec3; dir: Vec3 } {
+  const { along, ends, spots, step } = meet(mesh)
+  const [a, b] = mesh.teeth
+  const line = flatten(add(b.at, a.at, -1), a.axis)
+  if (a.kind === 'loop') {
+    // The strand of a belt touches both wheels.
+    const [armA, armB] = ends.map(({ rate }) => rate * step)
+    const far = (armA - armB * Math.sign(dot(a.axis, b.axis))) / length(line)
+    const out = add(times(unit(line), far), cross(a.axis, unit(line)), Math.sqrt(Math.max(0, 1 - far * far)))
+    const dir = cross(a.axis, out)
+    return { at: add(add(a.at, out, armA), dir, dot(line, dir) / 2), dir }
+  }
+  const worm = mesh.teeth.findIndex((t) => t.kind === 'worm')
+  if (worm >= 0) {
+    // A thread also pushes around.
+    const { at, axis } = mesh.teeth[worm]
+    const out = flatten(add(spots[worm], at, -1), axis)
+    return { at: spots[worm], dir: unit(add(along, cross(axis, unit(out)), (ends[worm].rate * step) / length(out))) }
+  }
+  if (a.kind === 'rack') return { at: spots[1], dir: along }
+  if (b.kind === 'rack') return { at: spots[0], dir: along }
+  if (Math.abs(dot(a.axis, b.axis)) < 0.5) return { at: mean(spots), dir: along }
+  // Between the middles, in the proportion of their teeth, even if these are a little too far apart.
+  const [one, two] = [a, b].map(({ kind, count }) => (kind === 'in' ? -count : count))
+  return { at: add(a.at, line, one / (one + two)), dir: along }
 }
 
 /** Gears that are this far too close or too far apart still mesh, and so do those this far out of line. */

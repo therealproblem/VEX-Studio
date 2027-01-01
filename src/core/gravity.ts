@@ -1,10 +1,13 @@
 import RAPIER, { type JointAxesMask, type RevoluteImpulseJoint, type RigidBody, type Shape, type World } from '@dimforge/rapier3d-compat'
 import { spanAlong } from './blocking.ts'
-import { findBodies, GRAVITY, GRIP, isLink, massOf } from './bodies.ts'
+import { GRAVITY, GRIP, isLink, massOf, type Hinge } from './bodies.ts'
+import type { Tether } from './cables.ts'
+import { meet, placeTeeth, pushOf, type Mesh } from './gears.ts'
 import type { Part } from './part.ts'
-import type { PlacedPart, Pose } from './project.ts'
+import type { Cable, PlacedPart, Pose } from './project.ts'
 import { follow } from './snap.ts'
-import { add, compose, distance, dot, flatten, length, mean, NO_TURN, rotate, turn, turnBetween, unit, type Quat, type Vec3 } from './vec.ts'
+import { add, angleBetween, anySide, compose, cross, distance, dot, flatten, inverse, least, length, mean, NO_TURN, rotate, times, turn, turnBetween, unit, type Quat, type Vec3 } from './vec.ts'
+import { findWorks, runChains, SPEED, type Drive } from './works.ts'
 
 /** Seconds. */
 const STEP = 1 / 120
@@ -31,12 +34,21 @@ const BOXY = 0.8
 /** Thinning has to leave this much of a solid. Of a narrow part it can leave nothing. */
 const ENOUGH = 0.5
 const FOOT = 0.1
-/** A light body between heavy ones shakes. It holds still if it is at least this much as hard to tip as they are. */
-const STEADY = 0.1
+/** Lets the feet of an omni wheel slide, as its rollers let it go aside. */
+const OMNI = { part: '228-2536', friction: 0.1 }
+/** A motor gives this far, in radians, at its full torque, and resists what turns it faster or slower than it wants to go by this much. */
+const SERVO = { gives: 0.02, damping: 2e8 }
+/**
+ * What geared bodies are at least as hard to turn as, in g mm²: the works inside a motor for its own shaft, and as much of that for
+ * the others as gets through to them. The solver hands forces on from body to body, and between very light ones it takes too long.
+ */
+const ROTOR = { own: 1e5, least: 1e3, most: 1e6, idle: 5e3 }
 /** What touches what: solids each other, and feet the floor. The first half says what it is, the second what it touches. */
 const TOUCHES = { solid: 0x0001_0001, feet: 0x0002_0004, floor: 0x0004_0002 }
-/** A cable's cord, in pieces about this long. The mass is a guess, in grams per mm. */
-const CORD = { piece: 12, radius: 2, mass: 0.025 }
+/** Each tread touches only a floor of its own. There is room for 13 of them. */
+const treadTouches = (nth: number) => 0x0001_0001 << (3 + (nth % 13))
+/** Loaded only once. A second time would take the memory away from robots that are falling already. */
+const engine = RAPIER.init()
 
 const vector = ([x, y, z]: Vec3) => ({ x, y, z })
 const quaternion = ([x, y, z, w]: Quat) => ({ x, y, z, w })
@@ -102,190 +114,367 @@ function solidsOf(part: Part, { corners, volume }: ReturnType<typeof wrap>, worl
 
 export type Gravity = Awaited<ReturnType<typeof startGravity>>
 
+const NOWHERE: Pose = { position: [0, 0, 0], rotation: NO_TURN }
+function poseOf(body: RigidBody): Pose {
+  const [at, { x, y, z, w }] = [body.translation(), body.rotation()]
+  return { position: [at.x, at.y, at.z], rotation: [x, y, z, w] }
+}
+/** Where a body is this many seconds later if it goes on as it does. */
+function ahead(body: RigidBody, seconds: number): Pose {
+  const { position, rotation } = poseOf(body)
+  const [speed, spin, middle] = [body.linvel(), body.angvel(), body.worldCom()].map(({ x, y, z }): Vec3 => [x, y, z])
+  const by = length(spin) ? turn(unit(spin), length(spin) * seconds) : NO_TURN
+  return { position: add(add(middle, speed, seconds), rotate(by, add(position, middle, -1))), rotation: compose(by, rotation) }
+}
+const placed = ({ position, rotation }: Pose, at: Vec3) => add(position, rotate(rotation, at))
+const within = ({ position, rotation }: Pose, spot: Vec3) => rotate(inverse(rotation), add(spot, position, -1))
+
 /** A point that moves along with a body. */
 interface Mark {
   body: RigidBody
   at: Vec3
 }
-function placeOf({ body, at }: Mark): Vec3 {
-  const [spot, { x, y, z, w }] = [body.translation(), body.rotation()]
-  return add([spot.x, spot.y, spot.z], rotate([x, y, z, w], at))
-}
+const placeOf = ({ body, at }: Mark) => placed(poseOf(body), at)
 
-/** The cord of a cable between two parts. */
-export interface Cord {
-  ends: [number, number]
-  path: Vec3[]
-}
-
-/** The same way, in steps of one length. */
-function evenly(path: Vec3[], step: number): Vec3[] {
-  const far = path.reduce((sums, p, i) => [...sums, i ? sums[i - 1] + distance(p, path[i - 1]) : 0], [] as number[])
-  const count = Math.max(3, Math.round(far.at(-1)! / step))
-  return Array.from({ length: count + 1 }, (_, k) => {
-    const goal = (far.at(-1)! * k) / count
-    const i = Math.max(1, far.findIndex((f) => f >= goal - 1e-6))
-    return add(path[i - 1], add(path[i], path[i - 1], -1), (goal - far[i - 1]) / (far[i] - far[i - 1]))
-  })
-}
-
-/** Cuts off the corners of a way, twice. */
-function smooth(path: Vec3[], times = 2): Vec3[] {
-  if (!times) return path
-  const cut = path.slice(1).flatMap((p, i) => [0.25, 0.75].map((part) => add(path[i], add(p, path[i], -1), part)))
-  return smooth([path[0], ...cut, path.at(-1)!], times - 1)
-}
-
-/** Lets parts fall onto the floor. What is joined holds together, shafts, pins and chain turn, and cords between parts that can move apart hang loose. */
-export async function startGravity(model: PlacedPart[], library: Map<string, Part>, cords: Cord[] = []) {
-  await RAPIER.init()
+/**
+ * Lets parts fall onto the floor. What is joined holds together, turns on its hinges and slides on its rails, motors run and
+ * hold what weighs on them, gears, chains and belts turn what they are on, and cables and ropes keep loose parts from getting far.
+ * It goes by the robot as it is built, and starts with its parts where they are `now`.
+ */
+export async function startGravity(model: PlacedPart[], cables: Cable[], library: Map<string, Part>, now = model, tethers: Tether[] = []) {
+  await engine
+  const works = findWorks(model, cables, library, false)
+  const { bodies, bodyOf, closed, running } = works
   // Whatever is below the floor would be thrown out of it.
-  const lowest = model.reduce((low, p) => Math.min(low, spanAlong(p, library.get(p.part)!, [0, 1, 0])[0]), 0)
-  const parts = model.map((p): PlacedPart => ({ ...p, position: add(p.position, [0, -lowest, 0]) }))
-  const { bodies, hinges, loops } = findBodies(parts, library)
+  const lowest = now.reduce((low, p) => Math.min(low, spanAlong(p, library.get(p.part)!, [0, 1, 0])[0]), 0)
+  const starts = new Map(now.map((p) => [p.id, { ...p, position: add(p.position, [0, -lowest, 0]) }]))
 
   const world = new RAPIER.World(vector([0, 0, 0]))
   world.lengthUnit = 10
-  world.numSolverIterations = 16
-  world.numInternalPgsIterations = 4 // with fewer, a heavy robot that lands on light wheels jumps higher than it fell
+  // Few steps with many rounds in each keep gears and motors stiff, and are fast. Only chain takes small steps, or it bends the wrong way.
+  const hasLinks = model.some((p) => isLink(library.get(p.part)!))
+  world.numSolverIterations = hasLinks ? 16 : 4
+  world.numInternalPgsIterations = hasLinks ? 8 : 32
   world.maxCcdSubsteps = 0 // nothing is fast enough to need it, and it takes far longer than all the rest
-  world.integrationParameters.contact_natural_frequency = 120 // the usual 30 lets chain sink into its sprocket
-  const floor = world.createCollider(RAPIER.ColliderDesc.cuboid(1e5, 100, 1e5).setTranslation(0, -100, 0).setFriction(0.8).setCollisionGroups(TOUCHES.floor))
+  world.integrationParameters.contact_natural_frequency = 240 // the usual 30 lets chain sink into its sprocket
+  /** A floor that could move, as that frequency doesn't count for what is fixed. */
+  function layFloor(touches: number) {
+    const body = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicVelocityBased())
+    world.createCollider(RAPIER.ColliderDesc.cuboid(1e5, 100, 1e5).setTranslation(0, -100, 0).setFriction(0.8).setCollisionGroups(touches), body)
+    return body
+  }
+  layFloor(TOUCHES.floor)
 
-  const hulls = new Map([...new Set(parts.map((p) => p.part))].map((id) => [id, wrap(pointsIn(library.get(id)!.positions), world)]))
+  const teethOf = ({ between, teeth }: Drive, poses = between.map((i) => poseOf(held[i]))) => teeth.map((t, i) => placeTeeth(placeTeeth(t, own[between[i]]), poses[i])) as Mesh['teeth']
+  const chains = runChains(model, works, (drive) => teethOf(drive))
+  const isFollowing = bodies.map((members) => members.some((p) => chains.ids.has(p.id)))
+  /**
+   * A tread that runs pushes the floor back. Here its feet stand still instead, on the belt itself or on what carries its sprockets,
+   * and a floor of its own moves under them as fast as the tread would go back there.
+   * shortcut: nothing else touches links that run. Upgrade when robots have to climb, or to carry loose parts on them.
+   */
+  const treads = works.loops
+    .flatMap(({ wheels, links, belt }) => {
+      const around = belt === undefined ? links : [belt]
+      if (!around.length) return []
+      // One that is outside of the tread turns the other way, but it is never the lowest.
+      const { id, teeth } = wheels.reduce((low, w) => (w.teeth.at[1] < low.teeth.at[1] ? w : low))
+      const wheel = bodyOf.get(id)!
+      const near = works.hinges.flatMap(({ between }) => (between.includes(wheel) ? between : [])).find((i) => i !== wheel && !isFollowing[i])
+      const grams = links.reduce((sum, id) => sum + massOf(library.get(starts.get(id)!.part)!), 0)
+      return [{ wheel, on: belt === undefined ? (near ?? wheel) : bodyOf.get(belt)!, radius: teeth.radius, around, grams }]
+    })
+    .map((tread, nth) => ({ ...tread, touches: treadTouches(nth), floor: layFloor(treadTouches(nth)) }))
+  const inTreads = new Set(treads.flatMap(({ around }) => around))
+
+  const hulls = new Map([...new Set(model.map((p) => p.part))].map((id) => [id, wrap(pointsIn(library.get(id)!.positions), world)]))
   const solids = new Map([...hulls].map(([id, own]) => [id, solidsOf(library.get(id)!, own, world)]))
   /** The outermost point of each body. The middle of a wheel or a swinging arm can stay where it is. */
   const tips: Mark[] = []
-  const held = bodies.map((members, i): RigidBody => {
-    const origin = members[0].position
+  /** Where the middle of each body is at the start. Its own coordinates count from there, or what carries others sinks into the floor as it tips. */
+  const middles = bodies.map((): Vec3 => [0, 0, 0])
+  const held = bodies.map((built, i): RigidBody => {
+    if (isFollowing[i]) return world.createRigidBody(RAPIER.RigidBodyDesc.fixed())
+    const members = built.map((p) => starts.get(p.id)!)
     const hasLink = members.some((p) => isLink(library.get(p.part)!))
-    const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(...origin).setGravityScale(loops.has(i) ? TAUT.weight : 1))
+    const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setCanSleep(false).setGravityScale(closed.has(i) ? TAUT.weight : 1))
     body.setAngularDamping(2) // or wheels rock, and tilted robots sway, for far too long
-    if (hasLink) body.setLinearDamping(0.25) // chain is so light that it would never stop swinging
+    if (hasLink) body.setLinearDamping(1) // chain is so light that it would swing for far too long
     body.setSoftCcdPrediction(AHEAD)
     // One shape for each kind of part is far faster than one for each part, and still puts the weight where it is.
     for (const [id, same] of Map.groupBy(members, (p) => p.part)) {
-      const pieces = same.flatMap((p) =>
-        solids.get(id)!.map((s) => ({ shape: s.shape, at: add(add(p.position, origin, -1), rotate(p.rotation, s.position)), turned: compose(p.rotation, s.rotation) })),
-      )
+      const pieces = same.flatMap((p) => solids.get(id)!.map((s) => ({ shape: s.shape, at: placed(p, s.position), turned: compose(p.rotation, s.rotation) })))
       const shape = RAPIER.ColliderDesc.compound(pieces.map((s) => s.shape), pieces.map((s) => vector(s.at)), pieces.map((s) => quaternion(s.turned)))
       world.createCollider(shape.setMass(massOf(library.get(id)!) * same.length).setFriction(hasLink ? 0.2 : 0.5).setCollisionGroups(TOUCHES.solid).setSolverGroups(0), body)
     }
-    const outline = members.flatMap((p) => hulls.get(p.part)!.corners.map((v) => add(add(p.position, origin, -1), rotate(p.rotation, v))))
-    const feet = thin(wrap(outline, world).corners, APART.feet)
-    tips.push({ body, at: feet[0] ?? [0, 0, 0] })
-    const stand = RAPIER.ColliderDesc.compound(feet.map(() => new RAPIER.Ball(FOOT)), feet.map(vector), feet.map(() => quaternion(NO_TURN)))
-    if (feet.length) world.createCollider(stand.setMass(0).setFriction(hasLink ? 0.2 : 0.5).setCollisionGroups(TOUCHES.feet), body)
+    const isOmni = members.some((p) => p.part === OMNI.part)
+    function standOn(parts: PlacedPart[], touches: number, grams = 0) {
+      const outline = parts.flatMap((p) => hulls.get(p.part)!.corners.map((v) => placed(p, v)))
+      const feet = thin(wrap(outline, world).corners, APART.feet)
+      const stand = RAPIER.ColliderDesc.compound(feet.map(() => new RAPIER.Ball(FOOT)), feet.map(vector), feet.map(() => quaternion(NO_TURN)))
+      if (isOmni) stand.setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
+      if (feet.length) world.createCollider(stand.setMass(grams).setFriction(isOmni ? OMNI.friction : hasLink ? 0.2 : 0.5).setCollisionGroups(touches), body)
+      return feet
+    }
+    const feet = standOn(members.filter((p) => !inTreads.has(p.id)), TOUCHES.feet)
+    for (const { on, around, touches, grams } of treads) if (on === i) standOn(around.map((id) => starts.get(id)!), touches, grams)
+    body.recomputeMassPropertiesFromColliders()
+    const { x, y, z } = body.localCom()
+    middles[i] = [x, y, z]
+    body.setTranslation({ x, y, z }, false)
+    for (let k = 0; k < body.numColliders(); k++) body.collider(k).setTranslationWrtParent({ x: -x, y: -y, z: -z })
+    tips.push({ body, at: within(poseOf(body), feet[0] ?? members[0].position) })
     return body
   })
+  /** How each body gets from where it is built to its own coordinates. */
+  const own = bodies.map(([first], i) => {
+    const { position, rotation } = follow(NOWHERE, first, starts.get(first.id)!)
+    return { position: add(position, middles[i], -1), rotation }
+  })
+  const spotOn = (body: number, spot: Vec3) => placed(own[body], spot)
 
-  for (const { between, at, axis, kind, stops } of hinges) {
-    const [a, b] = between.map((i) => held[i])
-    const [onA, onB] = between.map((i, end) => add(at[end], bodies[i][0].position, -1))
-    const spot = kind === 'link' && loops.has(between[1]) ? add(onB, unit(onB), -TAUT.shorter) : onB
-    const joint = world.createImpulseJoint(RAPIER.JointData.revolute(vector(onA), vector(spot), vector(axis)), a, b, true) as RevoluteImpulseJoint
-    joint.setContactsEnabled(false)
-    if (stops) joint.setLimits(...stops)
-    if (!GRIP[kind]) continue
-    joint.configureMotorModel(RAPIER.MotorModel.ForceBased)
-    joint.configureMotorVelocity(0, 1e9)
-    joint.setMotorMaxForce(GRIP[kind])
+  const hinges = works.hinges.filter(({ between: [a, b] }) => !isFollowing[a] && !isFollowing[b])
+  const drives = works.drives.filter(({ between: [a, b] }) => !isFollowing[a] && !isFollowing[b])
+  /**
+   * The hinges that lead from the heaviest body of each piece to all others, and to which one. The engine solves these exactly, all at
+   * once. What closes a way round is a joint of its own, which it only comes near to, and so are those of chain, which has too many.
+   * shortcut: with 50 hinges a frame takes 13 ms, and with 100 it takes 73. Upgrade by only taking hinges in that carry much.
+   */
+  const tree = new Map<Hinge, number>()
+  const roots = new Set<number>()
+  const grams = bodies.map((members) => members.reduce((sum, p) => sum + massOf(library.get(p.part)!), 0))
+  const found = new Set<number>()
+  for (const root of [...bodies.keys()].sort((a, b) => grams[b] - grams[a])) {
+    if (found.has(root)) continue
+    roots.add(root)
+    const piece = new Set([root])
+    for (const from of piece) {
+      found.add(from)
+      for (const hinge of hinges) {
+        const to = hinge.between[hinge.between[0] === from ? 1 : 0]
+        if (!hinge.between.includes(from) || piece.has(to) || hinge.kind === 'link') continue
+        piece.add(to)
+        tree.set(hinge, to)
+      }
+    }
   }
 
-  const bodyOf = new Map(bodies.flatMap((members, i) => members.map((p) => [p.id, i])))
-  const areOne = (a: number, b: number) => bodyOf.get(a) === bodyOf.get(b)
-  // shortcut: a loose cord only touches the floor, and hangs through parts. Upgrade by letting it touch solids, away from its plugs.
-  const ropes = cords.map(({ ends, path }) => {
-    if (areOne(...ends)) return []
-    const points = evenly(path.map((p) => add(p, [0, -lowest, 0])), CORD.piece)
-    // The first and last piece stay on their plugs, so that the cord leaves them straight.
-    const joints = points.slice(1, -1)
-    const pieces = joints.slice(1).map((b, i) => {
-      const [a, middle] = [joints[i], mean([joints[i], b])]
-      const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(...middle).setAngularDamping(5).setLinearDamping(0.5))
-      const shape = RAPIER.ColliderDesc.capsule(distance(a, b) / 2, CORD.radius).setRotation(quaternion(turnBetween([0, 1, 0], unit(add(b, a, -1)))))
-      world.createCollider(shape.setMass(distance(a, b) * CORD.mass).setCollisionGroups(TOUCHES.feet), body)
-      return body
+  /** A joint that locks nothing. It keeps two bodies from touching, and can carry a motor, a brake or stops. */
+  const link = (a: number, b: number, onA: Vec3 = [0, 0, 0], onB = onA, axis: Vec3 = [1, 0, 0], locks = 0 as JointAxesMask) => {
+    const joint = world.createImpulseJoint(RAPIER.JointData.generic(vector(onA), vector(onB), vector(axis), locks), held[a], held[b], true)
+    joint.setContactsEnabled(false)
+    return joint
+  }
+  const motors: { hinge: Hinge; joint: RevoluteImpulseJoint; axis: Vec3; angle: number; goal: number; stuck: number }[] = []
+  for (const hinge of hinges) {
+    const { between: [a, b], at, kind, stops } = hinge
+    const axis = rotate(own[a].rotation, hinge.axis)
+    const onA = spotOn(a, at[0])
+    // Motion can leave two bodies a hair apart. They stay so, and only links are pulled together.
+    let onB = kind === 'link' ? spotOn(b, at[1]) : add(add(onA, middles[a]), middles[b], -1)
+    if (kind === 'link' && closed.has(b)) onB = add(onB, unit(add(onB, spotOn(b, bodies[b][0].position), -1)), -TAUT.shorter)
+    const between = (one: Vec3, two: Vec3) =>
+      kind === 'ball' ? RAPIER.JointData.spherical(vector(one), vector(two)) : (kind === 'slide' ? RAPIER.JointData.prismatic : RAPIER.JointData.revolute)(vector(one), vector(two), vector(axis))
+    const to = tree.get(hinge)
+    // In the tree, what carries comes first.
+    if (to === b) world.createMultibodyJoint(between(onA, onB), held[a], held[b], true).setContactsEnabled(false)
+    if (to === a) world.createMultibodyJoint(between(onB, onA), held[b], held[a], true).setContactsEnabled(false)
+    const beside = to === undefined ? world.createImpulseJoint(between(onA, onB), held[a], held[b], true) : link(a, b, onA, onB, axis)
+    beside.setContactsEnabled(false)
+    if (kind === 'ball') continue
+    const joint = new (kind === 'slide' ? RAPIER.PrismaticImpulseJoint : RAPIER.RevoluteImpulseJoint)(world.impulseJoints.raw, world.bodies, beside.handle)
+    if (kind === 'link' && stops) {
+      const [one, two] = [a, b].map((i) => rotate(own[i].rotation, anySide(hinge.axis)))
+      const gone = angleBetween(one, two, axis)
+      joint.setLimits(stops[0] - gone, stops[1] - gone)
+    }
+    joint.configureMotorModel(RAPIER.MotorModel.ForceBased)
+    if (kind === 'motor') motors.push({ hinge, joint, axis, angle: 0, goal: 0, stuck: 0 })
+    else if (GRIP[kind]) {
+      joint.configureMotorVelocity(0, 1e12)
+      joint.setMotorMaxForce(GRIP[kind])
+    }
+  }
+  const ends = works.ends.filter(({ between: [a, b] }) => !isFollowing[a] && !isFollowing[b])
+  const alongEnd = ({ between: [a], axis }: (typeof ends)[0]) => rotate(poseOf(held[a]).rotation, rotate(own[a].rotation, axis))
+  for (const end of ends) {
+    const { between: [a, b], at, stops } = end
+    const { handle } = link(a, b, spotOn(a, at[0]), spotOn(b, at[1]), alongEnd(end))
+    new RAPIER.PrismaticImpulseJoint(world.impulseJoints.raw, world.bodies, handle).setLimits(...stops)
+  }
+  function awayFrom(end: (typeof ends)[0]) {
+    const [a, b] = end.between.map((i, k) => placed(poseOf(held[i]), spotOn(i, end.at[k])))
+    return dot(add(b, a, -1), alongEnd(end))
+  }
+
+  /** Teeth push each other along one line. So each pair has a joint that locks only that, and it moves along with where they meet. */
+  const rows = drives.map((drive) => ({
+    drive,
+    joint: link(...drive.between, undefined, undefined, undefined, RAPIER.JointAxesMask.LinX),
+    rest: meet({ sides: drive.sides, teeth: teethOf(drive) }).off,
+  }))
+  function setTeeth() {
+    for (const { drive, joint, rest } of rows) {
+      const { between, sides } = drive
+      const { off, step } = meet({ sides, teeth: teethOf(drive) })
+      const gap = Math.max(-0.5, Math.min(0.5, least(off - rest, 1) * step))
+      // They push over the whole step, so where they are in the middle of it counts.
+      const poses = between.map((i) => ahead(held[i], STEP / 2))
+      const { at, dir } = pushOf({ sides, teeth: teethOf(drive, poses) })
+      const [one, two] = poses.map((pose, i) => [vector(within(pose, i ? at : add(at, dir, -gap))), quaternion(compose(inverse(pose.rotation), turnBetween([1, 0, 0], dir)))] as const)
+      joint.setLocalFrame1(...one)
+      joint.setLocalFrame2(...two)
+    }
+  }
+
+  /** What each motor turns through gears, and how that turns for each radian of the motor. */
+  const spins = new Map(motors.map((motor) => {
+    const { between: [a, b], motors: [id] } = motor.hinge
+    return bodyOf.get(id) === a ? [b, { motor, spin: motor.axis }] : [a, { motor, spin: times(motor.axis, -1) }]
+  }))
+  /** The racks that these push, and how many millimetres for each radian of the motor. */
+  const racks: { motor: (typeof motors)[0]; end: (typeof ends)[0]; by: number }[] = []
+  for (const [body, { motor, spin }] of spins) {
+    const near = hinges.flatMap(({ between }) => (between.includes(body) ? between : []))
+    for (const drive of drives) {
+      const [one, two] = drive.between[0] === body ? [0, 1] : [1, 0]
+      const to = drive.between[two]
+      if (drive.between[one] !== body || spins.has(to)) continue
+      const teeth = teethOf(drive)
+      const { at, dir } = pushOf({ sides: drive.sides, teeth })
+      const speed = dot(cross(spin, add(at, teeth[one].at, -1)), dir)
+      const { kind, axis, at: middle } = teeth[two]
+      if (kind === 'rack') {
+        for (const end of ends)
+          if (end.between.includes(to) && end.between.some((i) => i !== to && near.includes(i))) racks.push({ motor, end, by: speed * dot(dir, alongEnd(end)) * (end.between[1] === to ? 1 : -1) })
+      } else if (!roots.has(to)) spins.set(to, { motor, spin: times(axis, speed / dot(cross(axis, add(at, middle, -1)), dir)) })
+    }
+  }
+  /** How the wheel of each tread stands against what the tread is on. */
+  const standing = () => treads.map(({ wheel, on }) => compose(inverse(poseOf(held[on]).rotation), poseOf(held[wheel]).rotation))
+  let stood = standing()
+  function runTreads() {
+    const now = standing()
+    treads.forEach(({ on, radius, floor }, i) => {
+      // By how far it turned in the last step. The engine's own speeds are those of a moment, which motors make uneven.
+      const [x, y, z, w] = compose(now[i], inverse(stood[i]))
+      const spin = rotate(poseOf(held[on]).rotation, times([x, y, z], (2 * Math.sign(w)) / STEP))
+      floor.setLinvel(vector(cross(spin, [0, radius, 0])), false)
+      floor.setTranslation(vector([0, 0, 0]), false) // so that it never runs out
     })
-    const row = [held[bodyOf.get(ends[0])!], ...pieces, held[bodyOf.get(ends[1])!]]
-    const within = (body: RigidBody, p: Vec3) => add(p, Object.values(body.translation()) as Vec3, -1)
-    joints.forEach((p, i) => world.createImpulseJoint(RAPIER.JointData.spherical(vector(within(row[i], p)), vector(within(row[i + 1], p))), row[i], row[i + 1], true).setContactsEnabled(false))
-    return points.map((p, i): Mark => {
-      const body = row[Math.min(Math.max(i - 1, 0), row.length - 1)]
-      return { body, at: within(body, p) }
-    })
+    stood = now
+  }
+  function runMotors() {
+    for (const motor of motors) {
+      const { hinge, joint, axis } = motor
+      const wanted = running.get(hinge) ?? 0
+      // A rack is far too light to stop a motor at its end, so there it holds by itself.
+      const isAtEnd = racks.some(({ motor: m, end, by }) => m === motor && wanted && (end.stops[wanted * by > 0 ? 1 : 0] - awayFrom(end)) / (wanted * by) < SPEED * STEP + SERVO.gives)
+      const way = isAtEnd ? 0 : wanted
+      const [one, two] = hinge.between.map((i) => poseOf(held[i]).rotation)
+      const turned = least(angleBetween(rotate(one, anySide(axis)), rotate(two, anySide(axis)), rotate(one, axis)) - motor.angle)
+      motor.angle += turned
+      motor.stuck = wanted && Math.abs(turned) < 0.1 * SPEED * STEP ? motor.stuck + STEP : 0
+      // It never runs ahead of what it turns by more than its full torque takes.
+      motor.goal = motor.angle + Math.max(-SERVO.gives, Math.min(SERVO.gives, motor.goal - motor.angle))
+      joint.setFrameX2(quaternion(compose(turn(axis, -motor.goal), turnBetween([1, 0, 0], axis))))
+      joint.configureMotor(0, way * SPEED, (2 * GRIP.motor) / SERVO.gives, SERVO.damping) // twice, as the engine goes by the sine of half the angle
+      joint.setMotorMaxForce(GRIP.motor)
+      motor.goal += way * SPEED * STEP
+    }
+  }
+
+  /** The weight of a whole robot, or of a part that lies loose, by any of its bodies. */
+  const togetherWith = (body: number) => grams.reduce((sum, own, i) => (works.leadOf(i) === works.leadOf(body) ? sum + own : sum), 0)
+  /**
+   * Cables and ropes keep their ends together, with a stop along the line between them.
+   * shortcut: that goes straight through whatever is in between. Upgrade once ropes go over pulleys.
+   */
+  const ties = tethers.flatMap(({ between, at, long }) => {
+    const [a, b] = between.map((id) => bodyOf.get(id)!)
+    if (a === b || isFollowing[a] || isFollowing[b]) return []
+    const marks = [a, b].map((i, k): Mark => ({ body: held[i], at: spotOn(i, at[k]) }))
+    const joint = link(a, b, marks[0].at, marks[1].at)
+    joint.setContactsEnabled(true)
+    if (works.leadOf(a) !== works.leadOf(b)) held[togetherWith(a) < togetherWith(b) ? a : b].setLinearDamping(2) // or what hangs on it would swing for far too long
+    new RAPIER.PrismaticImpulseJoint(world.impulseJoints.raw, world.bodies, joint.handle).setLimits(0, Math.max(long, distance(placeOf(marks[0]), placeOf(marks[1])))) // one that is too short doesn't pull
+    return [{ joint, marks }]
   })
+  function setTies() {
+    for (const { joint, marks } of ties) {
+      const way = add(placeOf(marks[1]), placeOf(marks[0]), -1)
+      if (length(way) > 1) joint.setLocalFrame1(vector(marks[0].at), quaternion(compose(inverse(poseOf(marks[0].body).rotation), turnBetween([1, 0, 0], unit(way)))))
+    }
+  }
 
   // A first step of no length finds what touches, and solids don't push yet. Without it chain is pulled off its teeth before they are felt.
   world.timestep = 1e-9
+  setTeeth()
   world.step()
   world.timestep = STEP
   world.gravity = vector([0, -GRAVITY, 0])
 
   // Gears mesh and hollow parts count as filled in, so some bodies overlap from the start. They would burst apart, so they never touch.
-  const overlapping = new Map<string, [RigidBody, RigidBody]>()
+  const overlapping = new Map<string, [number, number]>()
   world.forEachCollider((one) => {
-    if (one.handle === floor.handle) return
+    if (!one.parent()!.isDynamic()) return
     world.contactPairsWith(one, (two) => {
-      if (two.handle === floor.handle || two.handle < one.handle) return
-      const [a, b] = [one.parent()!, two.parent()!]
+      if (!two.parent()!.isDynamic() || two.handle < one.handle) return
+      const pair = [one, two].map((c) => held.findIndex((body) => body.handle === c.parent()!.handle)) as [number, number]
       world.contactPair(one, two, (touch) => {
-        for (let i = 0; i < touch.numContacts(); i++) if (touch.contactDist(i) < -TOUCHING) overlapping.set([a.handle, b.handle].sort().join(), [a, b])
+        for (let i = 0; i < touch.numContacts(); i++) if (touch.contactDist(i) < -TOUCHING) overlapping.set(pair.toSorted().join(), pair)
       })
     })
   })
-  const nowhere = vector([0, 0, 0])
-  for (const [a, b] of overlapping.values()) world.createImpulseJoint(RAPIER.JointData.generic(nowhere, nowhere, vector([1, 0, 0]), 0 as JointAxesMask), a, b, true).setContactsEnabled(false)
+  for (const pair of overlapping.values()) link(...pair)
   world.forEachCollider((c) => c.setSolverGroups(0xffff_ffff)) // all others push from now on
 
-  // Turning on its hinge stays as easy as it was.
-  const inertia = held.map((body) => Math.max(...Object.values(body.principalInertia())))
   held.forEach((body, i) => {
-    let [most, across]: [number, Vec3] = [inertia[i], [0, 1, 0]]
-    for (const { between, axis, kind } of hinges) {
-      const other = kind !== 'link' && between.includes(i) ? inertia[between[0] === i ? between[1] : between[0]] : 0
-      if (other > most) [most, across] = [other, axis]
-    }
-    const extra = most * STEADY - inertia[i]
-    if (extra > 0) body.setAdditionalMassProperties(1e-6, body.localCom(), vector([extra, 0, extra]), quaternion(turnBetween([0, 1, 0], across)), true)
+    const isGeared = spins.has(i) || drives.some(({ between }) => between.includes(i))
+    if (!isGeared || Math.max(...Object.values(body.principalInertia())) > ROTOR.own) return
+    const turned = spins.get(i)
+    const extra = turned ? Math.max(ROTOR.least, Math.min(ROTOR.most, ROTOR.own / dot(turned.spin, turned.spin))) : ROTOR.idle
+    body.setAdditionalMassProperties(1e-6, body.localCom(), vector([extra, extra, extra]), quaternion(NO_TURN), true)
   })
+  chains.take(starts)
 
-  const spots = () => [...tips, ...ropes.flat()].map(placeOf)
+  const spots = () => tips.map(placeOf)
   let behind = 0
   let quiet = 0
   let before = spots()
 
   return {
+    motors: works.motors,
+    switchMotor: works.switchMotor,
+    /** Whether a motor runs but can't turn what it is on. */
+    isStalled: () => motors.some((m) => m.stuck > 0.3),
     /** Lets time pass. Returns whether anything still moves. */
     advance(seconds: number): boolean {
-      // Below 10 frames a second it runs slower instead of falling further behind.
-      for (behind = Math.min(behind + seconds, 0.1); behind >= STEP; behind -= STEP) {
+      // Below 30 frames a second it runs slower instead of falling further behind.
+      for (behind = Math.min(behind + seconds, 1 / 30); behind >= STEP - 1e-9; behind -= STEP) {
+        runMotors()
+        runTreads()
+        setTeeth()
+        setTies()
         world.step()
+        chains.move()
         quiet += STEP
       }
       const now = spots()
-      if (now.some((at, i) => distance(at, before[i]) > STILL)) [before, quiet] = [now, 0]
+      if (running.size || now.some((at, i) => distance(at, before[i]) > STILL)) [before, quiet] = [now, 0]
       return quiet < 1
     },
     /** Where the parts are now, in the order they were given. */
     parts(): PlacedPart[] {
-      const poses = held.map((body): Pose => {
-        const [at, { x, y, z, w }] = [body.translation(), body.rotation()]
-        return { position: [at.x, at.y, at.z], rotation: [x, y, z, w] }
-      })
+      const poses = held.map(poseOf)
+      const onChain = new Map(chains.parts().map((p) => [p.id, p]))
       return model.map((p) => {
         const i = bodyOf.get(p.id)!
-        return follow(p, { position: add(bodies[i][0].position, [0, lowest, 0]), rotation: NO_TURN }, poses[i])
+        return onChain.get(p.id) ?? follow(starts.get(p.id)!, { position: middles[i], rotation: NO_TURN }, poses[i])
       })
     },
-    /** The way each cord goes now. One between parts that move as one has none: it moves along with them. */
-    paths: () =>
-      ropes.map((rope) => {
-        const points = rope.map(placeOf)
-        return points.length ? smooth(points) : null
-      }),
-    /** Whether two parts move as one. */
-    areOne,
+    /** Which body each part is in. What is in one moves as one. */
+    bodyOf,
     /** Frees the memory. Nothing else works after this. */
     stop: () => world.free(),
   }

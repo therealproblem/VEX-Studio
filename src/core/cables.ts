@@ -5,7 +5,7 @@ import type { Bend, Cable, PlacedPart, PortRef, Pose, Step } from './project.ts'
 import { CORD_RADIUS, hangRope, isRope, RING, ropeLength, type Anchor } from './ropes.ts'
 import { createRouter, goThrough, TIGHTEST, tightest, type Router, type Stop } from './route.ts'
 import { addedIn, builtBy } from './steps.ts'
-import { add, anySide, cross, dot, distance, flatten, inverse, length, NO_TURN, rotate, tidy, times, turn, unit, type Vec3 } from './vec.ts'
+import { add, angleBetween, anySide, cross, distance, flatten, inverse, least, length, NO_TURN, rotate, tidy, times, turn, unit, type Vec3 } from './vec.ts'
 
 /** VEX's model of a cable. Its plugs are used as they are, but its cord is stiff, so that is drawn anew for each cable. */
 export const CABLE = '228-2780'
@@ -58,6 +58,19 @@ export const bendAt = (spot: Vec3, { id, position, rotation }: PlacedPart): Bend
 
 /** Grabbing a cable this close to a spot it was pulled to takes that spot along. */
 const GRAB = 12
+
+/** The parts that hold a cable, each with how far along its way: its plugs, and in between what it has to pass. */
+export function holdsOf({ ends, bends = [] }: Cable, way: Vec3[], parts: PlacedPart[]): { part: number; i: number }[] {
+  let at = 0
+  const passed = bends.flatMap((bend) => {
+    const placed = parts.find((p) => p.id === bend.part)
+    if (!placed) return []
+    const spot = add(placed.position, rotate(placed.rotation, bend.at))
+    for (let i = at; i < way.length; i++) if (distance(way[i], spot) < distance(way[at], spot)) at = i
+    return [{ part: bend.part, i: at }]
+  })
+  return [{ part: ends[0].part, i: 0 }, ...passed, { part: ends[1].part, i: way.length - 1 }]
+}
 
 /** What a cable does on either side of the point where it is grabbed: the bends it keeps, and which part the nearest end is plugged into. */
 export function grabAt({ bends = [], ends }: Cable, route: Vec3[], at: Vec3, parts: PlacedPart[]) {
@@ -154,13 +167,18 @@ const BENDS = 48
 
 type Shape = Pick<Part, 'positions' | 'normals' | 'indices' | 'colors'>
 
+const plugs = new WeakMap<Part, { color: Vec3; corners: number[] }[]>()
 /** The corners of the first plug's triangles, by colour. In VEX's cable the cord comes first. */
 function plugOf(cable: Part, { plugTo }: Make): { color: Vec3; corners: number[] }[] {
+  const known = plugs.get(cable)
+  if (known) return known
   const isPlug = (corner: number) => cable.positions[corner * 3] < plugTo
-  return cable.colors.slice(isRope(cable.id) ? 0 : 1).map(({ start, count, color }) => {
+  const found = cable.colors.slice(isRope(cable.id) ? 0 : 1).map(({ start, count, color }) => {
     const triangles = Array.from({ length: count / 3 }, (_, i) => cable.indices.slice(start + i * 3, start + i * 3 + 3))
     return { color, corners: triangles.filter((t) => t.every(isPlug)).flat() }
   })
+  plugs.set(cable, found)
+  return found
 }
 
 function addPlug(shape: Shape, cable: Part, make: Make, { at, out, up }: Port) {
@@ -233,7 +251,8 @@ function addSkin(shape: Shape, path: Vec3[], ways: Vec3[], sides: Vec3[], { edge
   shape.colors.push({ start, count: shape.indices.length - start, color })
 }
 
-function addCord(shape: Shape, make: Make, ends: [Port, Port], route: Vec3[], color: Vec3) {
+/** How a cord lies along its way: which way it goes at each point and where its wide side is, without any twist, and how much twist it needs to lie right in the other plug. */
+function lie(make: Make, ends: [Port, Port], route: Vec3[]) {
   const path = [along(ends[0], make.start, make), ...route, along(ends[1], make.start, make)]
   const last = path.length - 1
   const ways: Vec3[] = []
@@ -243,12 +262,12 @@ function addCord(shape: Shape, make: Make, ends: [Port, Port], route: Vec3[], co
     ways.push(length(step) > 1e-6 ? unit(step) : ways[i - 1])
     sides.push(unit(flatten(sides[i - 1] ?? cross(ends[0].up, ends[0].out), ways[i])))
   })
-  // Spread what twist is left over the whole cord. Either way round fits, so it is never more than a quarter turn.
-  const goal = cross(ends[1].up, ends[1].out)
-  const left = Math.atan2(dot(cross(sides[last], goal), ways[last]), dot(sides[last], goal))
-  const twist = left - Math.PI * Math.round(left / Math.PI)
+  return { path, ways, sides, needs: angleBetween(sides[last], cross(ends[1].up, ends[1].out), ways[last]) }
+}
 
-  addSkin(shape, path, ways, sides.map((side, i) => rotate(turn(ways[i], twist * (i / last)), side)), make, color)
+/** Adds a cord with its twist spread over the whole of it. */
+function addCord(shape: Shape, make: Make, { path, ways, sides }: ReturnType<typeof lie>, twist: number, color: Vec3) {
+  addSkin(shape, path, ways, sides.map((side, i) => rotate(turn(ways[i], twist * (i / (path.length - 1))), side)), make, color)
 }
 
 /** A cable is drawn like a part, but with a shape of its own that lasts until something it is plugged into moves. */
@@ -329,25 +348,27 @@ export function layCables(cables: Cable[] = [], parts: PlacedPart[], model: Plac
     if (c.rope) {
       const ends = anchorsFor(c, byId, library)
       if (!ends) return []
-      return [loopOf(c.rope) ? drawLoop(c, ends, library) : layAlong(c, hangRope(ends, ropeLength(library.get(c.rope)!)), parts, library)]
+      return [loopOf(c.rope) ? drawLoop(c, ends, library) : layAlong(c, hangRope(ends, ropeLength(library.get(c.rope)!)), byId, library).drawn]
     }
     const ports = portsFor(c, byId, library)
     if (!ports) return []
-    return [draw(c, ports, routes.get(JSON.stringify(ports))?.route ?? curveOf(ports), library)]
+    return [draw(c, ports, routes.get(JSON.stringify(ports))?.route ?? curveOf(ports), library).drawn]
   })
 }
 
-/** A cable that goes this way between these parts, ready to draw. */
-export function layAlong(cable: Cable, route: Vec3[], parts: PlacedPart[], library: Map<string, Part>): PlacedPart {
-  const byId = new Map(parts.map((p) => [p.id, p]))
-  return draw(cable, cable.rope ? ringsFor(cable, route, byId, library) : portsFor(cable, byId, library)!, route, library)
-}
+/** A cable that goes this way between these parts, ready to draw, and how far it is twisted. It twists on from how far it was before, or it would flip over while it moves. */
+export const layAlong = (cable: Cable, route: Vec3[], parts: Map<number, PlacedPart>, library: Map<string, Part>, before = 0) =>
+  draw(cable, cable.rope ? ringsFor(cable, route, parts, library) : portsFor(cable, parts, library)!, route, library, before)
 
-function draw(cable: Cable, ports: [Port, Port], route: Vec3[], library: Map<string, Part>): PlacedPart {
+function draw(cable: Cable, ports: [Port, Port], route: Vec3[], library: Map<string, Part>, before = 0): { drawn: PlacedPart; twist: number } {
   const { id } = cable
-  const key = `${PREFIX}${id} ${cable.rope ?? ''}${JSON.stringify([ports, route.map((p) => p.map(Math.round))])}`
-  if (!library.has(key)) library.set(key, shapeOf(key, library.get(partOf(cable))!, ports, route))
-  return { id, part: key, position: [0, 0, 0], rotation: NO_TURN }
+  const own = library.get(partOf(cable))!
+  const cord = lie(makeOf(own), ports, route)
+  // Either way round fits a plug, so on its own it never twists by more than a quarter turn.
+  const twist = before + least(cord.needs - before, Math.PI)
+  const key = `${PREFIX}${id} ${cable.rope ?? ''}${JSON.stringify([ports, route.map((p) => p.map(Math.round)), Math.round((twist - cord.needs) / Math.PI)])}`
+  if (!library.has(key)) library.set(key, shapeOf(key, own, ports, cord, twist))
+  return { drawn: { id, part: key, position: [0, 0, 0], rotation: NO_TURN }, twist }
 }
 
 /** A belt or band always spans its ends, wherever they are. */
@@ -386,10 +407,10 @@ export function waysOf(cables: Cable[] = [], model: PlacedPart[], library: Map<s
   )
 }
 
-function shapeOf(id: string, cable: Part, ends: [Port, Port], route: Vec3[]): Part {
+function shapeOf(id: string, cable: Part, ends: [Port, Port], cord: ReturnType<typeof lie>, twist: number): Part {
   const shape: Shape = { positions: [], normals: [], indices: [], colors: [] }
   const make = makeOf(cable)
-  addCord(shape, make, ends, route, cable.colors[0].color)
+  addCord(shape, make, cord, twist, cable.colors[0].color)
   for (const end of ends) addPlug(shape, cable, make, end)
   return finish(shape, id, cable.name)
 }
@@ -446,6 +467,22 @@ export function fitCables(cables: Cable[] = [], model: PlacedPart[], library: Ma
       return [[c.id, { needs, size: c.size ?? (needs === null ? null : (LENGTHS.find((size) => size >= needs) ?? null)) }]]
     }),
   )
+}
+
+/** What cables and ropes hold together: a spot on the part at each end, and how far apart these can get. */
+export interface Tether {
+  between: [number, number]
+  at: [Vec3, Vec3]
+  long: number
+}
+export function tethersOf(cables: Cable[] = [], model: PlacedPart[], library: Map<string, Part>): Tether[] {
+  const byId = new Map(model.map((p) => [p.id, p]))
+  const fits = fitCables(cables, model, library)
+  return cables.flatMap((c) => {
+    if (!fits.has(c.id) || (c.rope && loopOf(c.rope))) return []
+    const [a, b] = c.rope ? anchorsFor(c, byId, library)! : portsFor(c, byId, library)!
+    return [{ between: [c.ends[0].part, c.ends[1].part], at: [a.at, b.at], long: fits.get(c.id)!.size ?? LENGTHS.at(-1)! }]
+  })
 }
 
 /** Adds a part to the library for each length, to name in lists. */

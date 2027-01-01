@@ -1,9 +1,9 @@
 import { expect, type Page } from '@playwright/test'
 import type { Connector } from '../src/core/connectors.ts'
 import type { Part } from '../src/core/part.ts'
-import type { PlacedPart, Project } from '../src/core/project.ts'
+import type { Cable, PlacedPart, Project } from '../src/core/project.ts'
 import type { Joint } from '../src/core/snap.ts'
-import type { Vec3 } from '../src/core/vec.ts'
+import { add, distance, rotate, type Vec3 } from '../src/core/vec.ts'
 
 declare const studio: {
   locate(id: number, connector: number): { x: number; y: number }
@@ -37,6 +37,19 @@ export class Studio {
   moving = () => this.page.evaluate(() => studio.moving())
   /** All points of a part's shape, three numbers each. */
   shapeOf = (part: string) => this.page.evaluate((part) => [...studio.library.get(part)!.positions], part)
+  /** How far the outside of a cable is now from the middle of each Cable Anchor it goes through. */
+  async anchorGaps({ id, bends = [] }: Cable): Promise<number[]> {
+    // Both at once, for in the next picture the cable can have another shape.
+    const { now, points } = await this.page.evaluate((id) => {
+      const now = studio.moving()
+      return { now, points: [...studio.library.get(now.find((p) => p.id === id)!.part)!.positions] }
+    }, id)
+    const partOf = (id: number) => now.find((p) => p.id === id)!
+    return bends.map(({ part, at }) => {
+      const middle = add(partOf(part).position, rotate(partOf(part).rotation, at))
+      return Math.min(...points.flatMap((_, i) => (i % 3 ? [] : [distance(points.slice(i, i + 3) as Vec3, middle)])))
+    })
+  }
   lastId = async () => (await this.project()).parts.at(-1)!.id
 
   private connectors = (id: number): Promise<Connector[]> =>

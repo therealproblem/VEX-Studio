@@ -11,7 +11,7 @@ const [BEAM, PIN, SHORT_STANDOFF, LONG_STANDOFF] = ['228-2500-026', '228-2500-06
 
 /**
  * A robot for speed tests, all in one piece: the drivetrain with floors of crossed beams above it, held apart by
- * standoffs. 12 floors make 2,015 parts in about 31 x 31 x 55 cm.
+ * standoffs. 12 floors make 2,019 parts in about 31 x 31 x 55 cm.
  */
 export function bigRobot(floors = 12): Project {
   const drivetrain: Project = JSON.parse(readFileSync(new URL('../e2e/drivetrain.json', import.meta.url), 'utf8'))
@@ -23,7 +23,7 @@ export function bigRobot(floors = 12): Project {
   const z = (j: number) => -92.075 + (j - 11.5) * PITCH
 
   const deck = 41.12 + PITCH / 4 // the top of the middle beam
-  for (const i of [11, 12]) for (const j of [9, 14]) put(LONG_STANDOFF, [x(i), deck + 4 * PITCH, z(j)], UPRIGHT)
+  for (const i of [11, 12]) for (const j of [9, 10, 13, 14]) put(LONG_STANDOFF, [x(i), deck + 4 * PITCH, z(j)], UPRIGHT)
   for (let floor = 0; floor < floors; floor++) {
     const bottom = deck + 4 * PITCH + floor * 3 * PITCH
     const color = [undefined, '#d22630', '#0077c8'][floor % 3]

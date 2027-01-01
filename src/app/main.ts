@@ -114,7 +114,7 @@ function render() {
           ? t('This is how the manual prints. Drag a picture to turn it. Change steps under Steps. Esc goes back to building.')
           : mode === 'motion'
             ? t('Drag a part, and all that is joined or geared to it moves along. Click a motor, or use the arrow keys and Enter, to run, reverse and stop it. Your robot stays as built. Esc goes back to building.')
-            : t('This is what gravity does to your robot. The one you built stays as it was. Drag to look around, scroll to zoom. Esc goes back to building.'),
+            : t('This is what gravity does to your robot. Click a motor, or use the arrow keys and Enter, to run, reverse and stop it. Drag to look around. Your robot stays as built. Esc goes back to building.'),
     )
     if (isMoving()) showMoving(wholeRobot())
     return
@@ -652,14 +652,15 @@ function takeHold() {
 
 /** Runs a motor, turns it around, and then stops it. */
 function switchMotor(id: number) {
-  if (history.present.parts.find((p) => p.id === id)?.part !== MOTOR) return
-  const isOn = play!.switchMotor(id)
+  const robot = play ?? fall
+  if (!robot || history.present.parts.find((p) => p.id === id)?.part !== MOTOR) return
+  const isOn = robot.switchMotor(id)
   say(() => (isOn ? '' : t('This motor has nothing it can turn.')))
 }
 
 /** Outlines the next motor, for Enter to run. */
 function pickMotor(by: 1 | -1) {
-  const { motors } = play!
+  const { motors } = (play ?? fall)!
   if (!motors.length) return
   const at = motors.findIndex((id) => selected.has(id))
   selected = new Set([motors.at(at < 0 && by < 0 ? -1 : (at + by) % motors.length)!])
@@ -671,7 +672,8 @@ function pickMotor(by: 1 | -1) {
 async function letGo() {
   const [model, start] = [history.present, left]
   try {
-    const next = await startFall(model, library, showMoving, giveUp, start?.stance())
+    const tell = (isStuck: boolean) => say(() => (isStuck ? t('A motor is stuck. What it turns is too heavy, or something is in its way.') : ''))
+    const next = await startFall(model, library, showMoving, tell, giveUp, start?.stance())
     // Gravity may have been turned off meanwhile, and even on again.
     if (mode !== 'gravity' || fall || history.present !== model || left !== start) next.stop()
     else fall = next
@@ -754,11 +756,11 @@ canvas.addEventListener(
     track(e)
     clicked = undefined
     if (e.button !== 0) return
-    const hit = carry || wiring || (mode !== 'build' && !play) ? null : view.pick(pointer.x, pointer.y)
+    const hit = carry || wiring || (mode !== 'build' && !isMoving()) ? null : view.pick(pointer.x, pointer.y)
     const cable = history.present.cables?.find((c) => c.id === hit?.id)
     if (canStretch()) aim()
-    const isLoose = !play || (hit && play.take(hit.id, hit.at))
-    press = { ...pointer, hit, part: cable || !isLoose ? null : hit, cable: cable && !cable.rope && !play ? hit : null, row: canStretch() ? carry!.pose : null, around: e.shiftKey, moved: false }
+    const isLoose = mode === 'build' || (hit && play?.take(hit.id, hit.at))
+    press = { ...pointer, hit, part: cable || !isLoose ? null : hit, cable: cable && !cable.rope && mode === 'build' ? hit : null, row: canStretch() ? carry!.pose : null, around: e.shiftKey, moved: false }
     // Dragging a part moves it or lays a row of it, and dragging a cable pulls it. Dragging anywhere else turns the camera.
     view.controls.enabled = !press.part && !press.cable && !press.row
     if (!view.controls.enabled) canvas.setPointerCapture(e.pointerId) // so letting go outside the view still counts
@@ -791,7 +793,7 @@ canvas.addEventListener('pointerup', (e) => {
   view.controls.enabled = true
   play?.letGo()
   if (e.button !== 0 || !done) return pull || wiring?.moving ? drop(false) : undefined
-  if (play) return done.moved || !done.hit ? undefined : switchMotor(done.hit.id)
+  if (isMoving()) return done.moved || !done.hit ? undefined : switchMotor(done.hit.id)
   if (pull) return drop(true)
   if (carry?.kind === 'move' || (done.row && done.moved)) return drop(true)
   if (wiring) {
@@ -839,7 +841,7 @@ function otherKey(e: KeyboardEvent) {
     ArrowLeft: () => steps.go(-1),
     f: showAll,
   }
-  const inMotion: Record<string, () => void> = {
+  const whileMoving: Record<string, () => void> = {
     ArrowDown: () => pickMotor(1),
     ArrowRight: () => pickMotor(1),
     ArrowUp: () => pickMotor(-1),
@@ -851,7 +853,7 @@ function otherKey(e: KeyboardEvent) {
   const action =
     e.ctrlKey || e.metaKey
       ? key === 's' ? saveFile : isSteps && inStepsWithCtrl[key]
-      : key === 'Escape' ? () => setMode('build') : isSteps ? inSteps[key] : (play && inMotion[key]) || (isMoving() && key === 'f' && showAll)
+      : key === 'Escape' ? () => setMode('build') : isSteps ? inSteps[key] : ((play ?? fall) && whileMoving[key]) || (isMoving() && key === 'f' && showAll)
   if (!action) return
   e.preventDefault()
   action()

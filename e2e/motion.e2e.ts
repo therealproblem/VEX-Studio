@@ -1,7 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { EMPTY, type PlacedPart, type Project } from '../src/core/project.ts'
-import { add, distance, rotate, type Vec3 } from '../src/core/vec.ts'
 import { Studio } from './studio.ts'
 
 async function open(page: Page, project: Project) {
@@ -102,15 +101,9 @@ test('while the arm runs, its cable stays in the Cable Anchors, and See through 
   expect(await studio.faded()).not.toEqual(faded)
 
   await studio.press('ArrowLeft', 'Enter', 'Enter') // the other way, and then it stops
-  const cable = clawbot.cables!.find((c) => c.bends)!
-  const now = await studio.moving()
-  const points = await studio.shapeOf(now.find((p) => p.id === cable.id)!.part)
-  for (const { part, at } of cable.bends!) {
-    const anchor = now.find((p) => p.id === part)!
-    const middle = add(anchor.position, rotate(anchor.rotation, at))
-    const gaps = points.flatMap((_, i) => (i % 3 ? [] : [distance(points.slice(i, i + 3) as Vec3, middle)]))
-    expect(Math.min(...gaps)).toBeLessThan(5) // to its outside, so about as much as it is thick
-  }
+  const gaps = await studio.anchorGaps(clawbot.cables!.find((c) => c.bends)!)
+  expect(gaps).toHaveLength(2)
+  expect(Math.max(...gaps)).toBeLessThan(5) // about as much as it is thick
   expect(errors).toEqual([])
 })
 
