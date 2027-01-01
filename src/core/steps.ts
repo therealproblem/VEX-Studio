@@ -86,12 +86,7 @@ function holdingTogether(ids: Set<number>, links: Map<number, Set<number>>): Set
 function setUp(parts: PlacedPart[], library: Map<string, Part>, blocking?: Blocking) {
   const known = parts.filter((p) => library.has(p.part))
   const found = blocking ?? findBlocking(known, library)
-  const links = new Map(known.map((p) => [p.id, new Set<number>()]))
-  for (const { male, female } of found.joints) {
-    links.get(male[0])!.add(female[0])
-    links.get(female[0])!.add(male[0])
-  }
-  return { byId: new Map(known.map((p) => [p.id, p])), blocking: found, links }
+  return { byId: new Map(known.map((p) => [p.id, p])), blocking: found, links: found.joined }
 }
 
 /**

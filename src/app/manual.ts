@@ -173,7 +173,7 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
       }
       const shots: HTMLElement[] = []
       if (isApart) {
-        const apart = standing.map((p) => ({ ...p, position: add(p.position, off.get(p.id)!) }))
+        const apart = stretchTires(standing.map((p) => ({ ...p, position: add(p.position, off.get(p.id)!) })), library)
         const side = step.camera && add(step.camera.position, step.camera.target, -1)
         shots.push(await cut(() => [...apart, ...wired(still).slice(still.length)], side, 0.6, '', guidesFor(joints, parts, off, library)))
       }

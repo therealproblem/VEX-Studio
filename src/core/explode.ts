@@ -3,6 +3,7 @@ import type { Part } from './part.ts'
 import type { PlacedPart } from './project.ts'
 import { findJoints, inWorld, type Joint } from './snap.ts'
 import type { Plan } from './steps.ts'
+import { findStretched } from './stretch.ts'
 import { add, cross, dot, length, times, type Vec3 } from './vec.ts'
 
 /** Space left between parts that would otherwise end up inside each other. Millimetres. */
@@ -26,9 +27,13 @@ const touches = (a: Box, b: Box, gap: number) => a.every(([low, high], k) => low
 /** Gives a function that moves parts out: those of every step, or only what step `only` adds to what stands there by then. */
 function splitter({ steps, partsOff, piecesOff }: Plan, parts: PlacedPart[], library: Map<string, Part>) {
   const byId = new Map(parts.map((p) => [p.id, p]))
-  const joints = findJoints(parts, library)
-  const jointsOf = new Map(parts.map((p) => [p.id, [] as number[]]))
-  joints.forEach(({ male, female }, i) => [male, female].forEach(([id]) => jointsOf.get(id)!.push(i)))
+  /** Each two parts that hold each other: at a joint, or a tire and what it is stretched around. */
+  const holds = [
+    ...findJoints(parts, library).map(({ male, female }) => [male[0], female[0]]),
+    ...[...findStretched(parts, library)].flatMap(([tire, { around }]) => around.map((other) => [tire, other])),
+  ]
+  const holdsOf = new Map(parts.map((p) => [p.id, [] as number[]]))
+  holds.forEach((pair, i) => pair.forEach((id) => holdsOf.get(id)!.push(i)))
 
   const homes = new Map<number, Box>()
   /** Where a part is when built. */
@@ -56,10 +61,8 @@ function splitter({ steps, partsOff, piecesOff }: Plan, parts: PlacedPart[], lib
 
     function moveOut(group: number[], off: Move, step: number, placed: Set<number>) {
       const { dir } = off
-      const near = [...new Set(group.flatMap((id) => jointsOf.get(id)!))].sort((a, b) => a - b).map((i) => joints[i])
-      const holders = near.flatMap(({ male: [a], female: [b] }) =>
-        group.includes(a) && placed.has(b) ? [b] : group.includes(b) && placed.has(a) ? [a] : [],
-      )
+      const near = [...new Set(group.flatMap((id) => holdsOf.get(id)!))].sort((a, b) => a - b).map((i) => holds[i])
+      const holders = near.flatMap(([a, b]) => (group.includes(a) && placed.has(b) ? [b] : group.includes(b) && placed.has(a) ? [a] : []))
       const others = [...placed].map(boxOf)
       const size = others.length && Math.max(...AXES.map((_, k) => Math.max(...others.map((box) => box[k][1])) - Math.min(...others.map((box) => box[k][0]))))
       const isPull = only !== undefined && !(holders.length && moves.get(holders[0])!.length)
@@ -68,7 +71,7 @@ function splitter({ steps, partsOff, piecesOff }: Plan, parts: PlacedPart[], lib
       for (const id of group) boxes.delete(id)
       // Then out along its own way: clear of what holds it, and past anything already standing there.
       const back = Math.min(...group.map((id) => span(id, dir)[0]))
-      const holdsMore = near.some((j) => ![j.male[0], j.female[0]].every((n) => group.includes(n) || placed.has(n)))
+      const holdsMore = near.some((pair) => !pair.every((n) => group.includes(n) || placed.has(n)))
       let distance = Math.max(off.travel, ...holders.map((h) => span(h, dir)[1] - back + CLEARANCE)) + (isPull ? size * PULL : holdsMore && off.room === Infinity ? spread : 0)
       const own = group.map(boxOf)
       const movedOut = () => own.map((box) => box.map(([low, high], k) => [low + dir[k] * distance, high + dir[k] * distance]) as Box)

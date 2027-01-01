@@ -24,30 +24,46 @@ function outlineOf(spots: Flat[]): Flat[] {
   }
   return [...half(sorted), ...half(sorted.toReversed())]
 }
+const lengthAround = (corners: Flat[]) => corners.reduce((sum, [x, y], i) => sum + Math.hypot(x - corners.at(i - 1)![0], y - corners.at(i - 1)![1]), 0)
+
+/** A tire that is on no wheel and is stretched around other parts. */
+export interface Stretched {
+  /** Its shape as it is stretched, in the library. */
+  part: string
+  /** The parts that go through its hole. */
+  around: number[]
+  /** The way along its hole. */
+  axis: Vec3
+  /** Whether it could be stretched around these parts as well, as far as they lie ahead of it along `axis` (1) or against it (-1). */
+  fits(more: PlacedPart[], ahead: number): boolean
+}
 
 /**
- * The same parts, but each tire that is on no wheel has the shape of what it is stretched around: the parts that go through its
- * hole. The new shapes go in the library.
+ * Each tire that is on no wheel and is stretched around the parts that go through its hole. Their shapes as they are stretched
+ * go in the library.
  * shortcut: only the corners of those parts count, so a long smooth part isn't felt where a tire goes around it, and the rubber
  * stays as thick as it is. Upgrade by cutting their triangles at the tire's sides, and by thinning rubber as it gets longer.
+ * shortcut: a shape stays in the library once it is made, and a tire that slides across parts takes a few dozen on its way. Upgrade
+ * by dropping those that no part has any more, as the shapes of cables are.
  */
-export function stretchTires(parts: PlacedPart[], library: Map<string, Part>): PlacedPart[] {
+export function findStretched(parts: PlacedPart[], library: Map<string, Part>): Map<number, Stretched> {
+  const stretched = new Map<number, Stretched>()
   const seatOf = (p: PlacedPart) => {
     const [seat, more] = library.get(p.part)?.connectors ?? []
     return seat?.kind === 'tire' && seat.through && seat.size && !more && !p.part.startsWith(PREFIX) ? seat : null
   }
-  if (!parts.some(seatOf)) return parts
+  if (!parts.some(seatOf)) return stretched
   /** The middle of each part and how far it reaches from there at most. */
   const balls = parts.flatMap((p) => {
     const box = library.get(p.part)?.box
     return box ? [{ p, at: add(p.position, rotate(p.rotation, times(add(...box), 0.5))), reach: distance(...box) / 2 }] : []
   })
-  return parts.map((tire) => {
+  for (const tire of parts) {
     const seat = seatOf(tire)
-    if (!seat) return tire
+    if (!seat) continue
     const [own, ball] = [library.get(tire.part)!, balls.find(({ p }) => p === tire)!]
     const near = balls.filter(({ p, at, reach }) => p !== tire && distance(at, ball.at) < reach + ball.reach).map(({ p }) => p)
-    if (findJoints([tire, ...near], library).some(({ male, female }) => male[0] === tire.id || female[0] === tire.id)) return tire
+    if (findJoints([tire, ...near], library).some(({ male, female }) => male[0] === tire.id || female[0] === tire.id)) continue
 
     const across = cross(seat.dir, seat.side)
     /** A direction of the tire's own as its hole sees it: across the hole both ways, and along it. */
@@ -55,26 +71,28 @@ export function stretchTires(parts: PlacedPart[], library: Map<string, Part>): P
     const hole = seat.size! / 2
     const half = Math.max(...own.box.map((corner) => Math.abs(seen(add(corner, seat.at, -1))[2])))
     const back = inverse(tire.rotation)
-    const wrapped = near.flatMap((q) => {
+    /** The corners of a part that lie between two heights along the hole, as the hole sees them. */
+    const spotsOf = (q: PlacedPart, from: number, to: number) => {
       const [turned, moved] = [compose(back, q.rotation), add(rotate(back, add(q.position, tire.position, -1)), seat.at, -1)]
       const { positions } = library.get(q.part)!
       const between: Flat[] = []
       for (let i = 0; i < positions.length; i += 3) {
         const [x, y, z] = seen(add(rotate(turned, [positions[i], positions[i + 1], positions[i + 2]]), moved))
-        if (Math.abs(z) <= half) between.push([Math.round(x * 100) / 100, Math.round(y * 100) / 100])
+        if (z >= from && z <= to) between.push([Math.round(x * 100) / 100, Math.round(y * 100) / 100])
       }
-      return between.some(([x, y]) => Math.hypot(x, y) < hole) ? between : []
-    })
-    const corners = outlineOf(wrapped)
-    if (corners.length < 3) return tire
+      return between
+    }
+    const wrapped = near.map((q) => ({ id: q.id, spots: spotsOf(q, -half, half) })).filter(({ spots }) => spots.some(([x, y]) => Math.hypot(x, y) < hole))
+    const corners = outlineOf(wrapped.flatMap(({ spots }) => spots))
+    if (corners.length < 3) continue
     /** Each side of the outline: where it starts, where it goes, and the angle of the way out of the outline there. */
     const sides = corners.map((from, i) => {
       const to = corners[(i + 1) % corners.length]
       const along: Flat = [to[0] - from[0], to[1] - from[1]]
       return { from, along, long: Math.hypot(...along), out: Math.atan2(-along[0], along[1]) }
     })
-    const around = sides.reduce((sum, side) => sum + side.long, 0)
-    if (around <= 2 * Math.PI * hole || around > STRETCH * 2 * Math.PI * hole) return tire
+    const [around, limit] = [lengthAround(corners), STRETCH * 2 * Math.PI * hole]
+    if (around <= 2 * Math.PI * hole || around > limit) continue
 
     const key = `${PREFIX}${tire.part} ${corners.join(' ')}`
     if (!library.has(key)) {
@@ -114,6 +132,12 @@ export function stretchTires(parts: PlacedPart[], library: Map<string, Part>): P
       const box = [Math.min, Math.max].map((most) => [0, 1, 2].map((k) => positions.reduce((found, v, i) => (i % 3 === k ? most(found, v) : found), positions[k])) as Vec3) as [Vec3, Vec3]
       library.set(key, { ...own, positions, normals, box })
     }
-    return { ...tire, part: key }
-  })
+    const fits = (more: PlacedPart[], ahead: number) => lengthAround(outlineOf([...corners, ...more.flatMap((q) => (ahead > 0 ? spotsOf(q, -half, Infinity) : spotsOf(q, -Infinity, half)))])) <= limit
+    stretched.set(tire.id, { part: key, around: wrapped.map(({ id }) => id), axis: rotate(tire.rotation, seat.dir), fits })
+  }
+  return stretched
 }
+
+/** The same parts, but each tire that is stretched around others has the shape of that. */
+export const stretchTires = (parts: PlacedPart[], library: Map<string, Part>, found = findStretched(parts, library)): PlacedPart[] =>
+  found.size ? parts.map((p) => (found.has(p.id) ? { ...p, part: found.get(p.id)!.part } : p)) : parts

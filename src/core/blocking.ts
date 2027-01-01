@@ -1,6 +1,7 @@
 import type { Part } from './part.ts'
 import type { PlacedPart } from './project.ts'
 import { findJoints, inWorld, type Joint } from './snap.ts'
+import { findStretched, stretchTires } from './stretch.ts'
 import { anySide, cross, dot, inverse, rotate, tidy, times, type Vec3 } from './vec.ts'
 
 /** Width of a grid cell. Parts beside each other leave gaps of 0.25 mm or more, so this keeps them apart. Millimetres. */
@@ -9,6 +10,8 @@ const CELL = 0.2
 const TOUCHING = 0.3
 /** Overlaps smaller than this many cells (1 mm²) are only rounding. */
 const FEWEST_CELLS = 25
+/** Shadows are rounded to whole cells, so two can meet where the boxes around their parts are still this far apart. Millimetres. */
+const SPARE = 4 * CELL
 /**
  * How far around a joint's axis to ignore overlaps. Pins have a ridge (2.30 mm) that squeezes through the hole, and
  * rubber collars squeeze a shaft (2.03 mm). The stop ring on a motor shaft (2.40 mm) must still count.
@@ -96,7 +99,8 @@ export interface Move {
 }
 
 export interface Blocking {
-  joints: Joint[]
+  /** The parts that each part is joined to: at a joint, or as a tire and what it is stretched around. */
+  joined: Map<number, Set<number>>
   /** Every part that would be hit if part `id` left in a straight line. `dir` must have length 1. */
   blockers(id: number, dir: Vec3): Set<number>
   /** The ways a part's joints let it slide. A part with no joints may go any of 6 ways. */
@@ -118,7 +122,10 @@ export const CLEARANCE = 10
 const FURTHEST = 2000
 
 /** Works out which parts are in each other's way. Answers are found when asked for, then kept. */
-export function findBlocking(parts: PlacedPart[], library: Map<string, Part>): Blocking {
+export function findBlocking(built: PlacedPart[], library: Map<string, Part>): Blocking {
+  // A tire that is stretched around other parts has the shape of that.
+  const stretched = findStretched(built, library)
+  const parts = stretchTires(built, library, stretched)
   const joints = findJoints(parts, library)
   const byId = new Map(parts.map((p) => [p.id, p]))
   const shapeOf = (id: number) => library.get(byId.get(id)!.part)!
@@ -130,27 +137,32 @@ export function findBlocking(parts: PlacedPart[], library: Map<string, Part>): B
   }
 
   const shadows = new Map<string, Shadow>()
-  /** Every part seen along one axis. */
-  const scenes = new Map<string, { u: Vec3; v: Vec3; axis: Vec3; seen: Map<number, { shadow: Shadow; x: number; y: number; z: number }> }>()
+  type Seen = { shadow: Shadow; x: number; y: number; z: number }
+  /** Every part seen along one axis: the box around each, and its shadow once that is asked for. */
+  const scenes = new Map<string, { u: Vec3; v: Vec3; axis: Vec3; boxes: Map<number, [number, number][]>; see: (id: number) => Seen }>()
   function sceneAlong(axis: Vec3) {
     const key = keyOf(axis)
     const known = scenes.get(key)
     if (known) return known
     const u = anySide(axis)
     const v = cross(axis, u)
-    const seen = new Map(
-      parts.map((p) => {
-        const back = inverse(p.rotation)
-        const own = [u, v, axis].map((d) => rotate(back, d)) as [Vec3, Vec3, Vec3]
-        const shape = `${p.part} ${own.map(keyOf).join(' ')}`
-        const shadow = shadows.get(shape) ?? castShadow(library.get(p.part)!, ...own)
-        shadows.set(shape, shadow)
-        const x = Math.round(dot(p.position, u) / CELL) + shadow.left
-        const y = Math.round(dot(p.position, v) / CELL) + shadow.top
-        return [p.id, { shadow, x, y, z: dot(p.position, axis) }]
-      }),
-    )
-    const scene = { u, v, axis, seen }
+    /** From where to where the box around each part reaches: across the view both ways, and into it. */
+    const boxes = new Map(parts.map((p) => [p.id, [u, v, axis].map((d) => spanAlong(p, library.get(p.part)!, d))]))
+    const seen = new Map<number, Seen>()
+    const see = (id: number) => {
+      const earlier = seen.get(id)
+      if (earlier) return earlier
+      const p = byId.get(id)!
+      const back = inverse(p.rotation)
+      const own = [u, v, axis].map((d) => rotate(back, d)) as [Vec3, Vec3, Vec3]
+      const shape = `${p.part} ${own.map(keyOf).join(' ')}`
+      const shadow = shadows.get(shape) ?? castShadow(library.get(p.part)!, ...own)
+      shadows.set(shape, shadow)
+      const found = { shadow, x: Math.round(dot(p.position, u) / CELL) + shadow.left, y: Math.round(dot(p.position, v) / CELL) + shadow.top, z: dot(p.position, axis) }
+      seen.set(id, found)
+      return found
+    }
+    const scene = { u, v, axis, boxes, see }
     scenes.set(key, scene)
     return scene
   }
@@ -161,20 +173,20 @@ export function findBlocking(parts: PlacedPart[], library: Map<string, Part>): B
   }
 
   /** Whether `a` would hit `b` by moving `travel` along `dir`, having first been moved by `shift`. */
-  function hits(a: number, b: number, dir: Vec3, travel = Infinity, shift = STAY, { axis, sign, u, v, seen } = lookAlong(dir)): boolean {
-    const [one, two] = [seen.get(a)!, seen.get(b)!]
-    const [left, top] = [one.x + Math.round(dot(shift, u) / CELL), one.y + Math.round(dot(shift, v) / CELL)]
+  function hits(a: number, b: number, dir: Vec3, travel = Infinity, shift = STAY, { axis, sign, u, v, boxes, see } = lookAlong(dir)): boolean {
+    // Most parts are beside it, behind it or out of reach. The boxes around them can tell, which saves casting their shadows.
+    const [[acrossOne, upOne, [nearOne, farOne]], [acrossTwo, upTwo, [nearTwo, farTwo]]] = [boxes.get(a)!, boxes.get(b)!]
+    const [su, sv, sz] = [dot(shift, u), dot(shift, v), dot(shift, axis)]
+    if (acrossOne[0] + su - SPARE >= acrossTwo[1] || acrossTwo[0] - SPARE >= acrossOne[1] + su || upOne[0] + sv - SPARE >= upTwo[1] || upTwo[0] - SPARE >= upOne[1] + sv) return false
+    const joined = shift.every((n) => !n) ? between.get(pairKey(a, b)) : undefined
+    if (!joined && (sign > 0 ? nearOne + sz >= farTwo - TOUCHING || farOne + sz + travel <= nearTwo : farOne + sz <= nearTwo + TOUCHING || nearOne + sz - travel >= farTwo)) return false
+
+    const [one, two] = [see(a), see(b)]
+    const [left, top] = [one.x + Math.round(su / CELL), one.y + Math.round(sv / CELL)]
     const [fromX, toX] = [Math.max(left, two.x), Math.min(left + one.shadow.width, two.x + two.shadow.width)]
     const [fromY, toY] = [Math.max(top, two.y), Math.min(top + one.shadow.height, two.y + two.shadow.height)]
     if (fromX >= toX || fromY >= toY) return false
-
-    const apart = two.z - one.z - dot(shift, axis)
-    const joined = shift.every((n) => !n) ? between.get(pairKey(a, b)) : undefined
-    if (!joined) {
-      // Most parts are behind it or out of reach, which their heights alone can tell.
-      const [[lowOne, highOne], [lowTwo, highTwo]] = [one.shadow.range, two.shadow.range.map((h) => h + apart)]
-      if (sign > 0 ? lowOne >= highTwo - TOUCHING || highOne + travel <= lowTwo : highOne <= lowTwo + TOUCHING || lowOne - travel >= highTwo) return false
-    }
+    const apart = two.z - one.z - sz
     const slides: { x: number; y: number; reach: number }[] = []
     for (const { male, female } of joined ?? []) {
       const [peg, hole] = [male, female].map(([id, i]) => inWorld(shapeOf(id).connectors[i], byId.get(id)!))
@@ -232,6 +244,11 @@ export function findBlocking(parts: PlacedPart[], library: Map<string, Part>): B
         if (!known.some((d) => Math.abs(dot(d, way)) > 0.999)) known.push(tidy(way), tidy(times(way, -1)))
     }
   }
+  // A tire that is stretched around other parts is joined to them, and comes off along its hole.
+  for (const [id, { around, axis }] of stretched) {
+    slides.set(id, [tidy(axis), tidy(times(axis, -1))])
+    for (const [a, b] of around.flatMap((other) => [[id, other], [other, id]])) neighbours.get(a)!.add(b)
+  }
 
   const directions = (id: number) => slides.get(id) ?? SIDES
 
@@ -257,6 +274,7 @@ export function findBlocking(parts: PlacedPart[], library: Map<string, Part>): B
 
   function wayOut(id: number, left: Set<number>): Move | null {
     const ways: Move[] = []
+    const tire = stretched.get(id)
     for (const dir of directions(id)) {
       const travel = travelOf(new Set([id]), dir, left)
       const inTheWay = [...blockers(id, dir)].filter((b) => left.has(b))
@@ -264,7 +282,13 @@ export function findBlocking(parts: PlacedPart[], library: Map<string, Part>): B
         ways.push({ dir, travel, room: Infinity })
         continue
       }
-      if (isAnyHit(`${id} ${dir}`, inTheWay, left, (b) => hits(id, b, dir, travel))) continue
+      // A tire is pulled over whatever it could be stretched around as well.
+      // shortcut: each part in its way counts whole from the tire on, also where it is out of reach. Upgrade by leaving out what
+      // lies beyond the end of its travel.
+      const isStopped = tire
+        ? !tire.fits(inTheWay.filter((b) => hits(id, b, dir, travel)).map((b) => byId.get(b)!), dot(dir, tire.axis))
+        : isAnyHit(`${id} ${dir}`, inTheWay, left, (b) => hits(id, b, dir, travel))
+      if (isStopped) continue
       const moved = times(dir, travel)
       const isWayOn = SIDES.some((side) => {
         if (dot(side, dir) <= -0.999) return false
@@ -284,5 +308,5 @@ export function findBlocking(parts: PlacedPart[], library: Map<string, Part>): B
     return ways.sort((a, b) => Math.round(a.travel - b.travel) || b.dir[1] - a.dir[1])[0] ?? null
   }
 
-  return { joints, blockers, directions, travelOf, wayOut }
+  return { joined: neighbours, blockers, directions, travelOf, wayOut }
 }
