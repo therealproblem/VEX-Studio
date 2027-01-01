@@ -422,6 +422,40 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     }
   })
 
+  // Bent parts counted as filled in, so a finger of this claw was stopped by a corner connector that it really turns beside:
+  // after 17 degrees of closing and 4 of opening. The real shapes meet at 30.25 degrees, the two fingers on each other, and at
+  // 20.75 the other way, the fingers on standoffs of the claw's base.
+  test('a claw closes until its fingers meet, and opens until its base stops them', async () => {
+    const [BASE, FINGER, MOTOR] = [79, 173, 159]
+    const parts = read('clawbot', 'src/demos')
+    const gravity = await startGravity(parts, [], shapesOf(parts))
+    /** How the finger is turned, as the base of the claw sees it. */
+    const lies = (now: PlacedPart[]) => compose(inverse(now.find((p) => p.id === BASE)!.rotation), now.find((p) => p.id === FINGER)!.rotation)
+    const start = lies(wait(gravity, 1.5))
+    for (const real of [30.25, 20.75]) {
+      gravity.switchMotor(MOTOR)
+      const [x, y, z, w] = compose(lies(wait(gravity, 3)), inverse(start))
+      const turned = (2 * Math.atan2(Math.hypot(x, y, z), Math.abs(w)) * 180) / Math.PI
+      expect(gravity.isStalled()).toBe(true)
+      expect(Math.abs(turned - real)).toBeLessThan(3)
+    }
+  })
+
+  // This arm is built resting on a pin of its tower. It went through that pin, down to the floor.
+  test('without its motor a lifted arm sinks onto the pin that it is built on, and no further', async () => {
+    const [CLAW, SHOULDER] = [210, 114]
+    const all = read('clawbot-gen1', 'src/demos')
+    const motion = startMotion(all, [], shapesOf(all))
+    motion.switchMotor(SHOULDER)
+    for (let i = 0; i < 60; i++) motion.advance(1 / 60, null)
+    const [parts, lifted] = [all, motion.parts()].map((list) => list.filter((p) => p.id !== SHOULDER))
+    const heightIn = (list: PlacedPart[]) => list.find((p) => p.id === CLAW)!.position[1]
+    expect(heightIn(lifted) - heightIn(parts)).toBeGreaterThan(20)
+    const { at, isStill } = await letFall(parts, 5, lifted)
+    expect(isStill).toBe(true)
+    expect(Math.abs(at(CLAW)[1] - heightIn(parts))).toBeLessThan(2)
+  })
+
   // A hand that only held one spot let it swing around, and it came down on its side.
   test('a robot that is carried by its brain stays upright, and stands on its wheels again once it is let go', async () => {
     const BRAIN = 134

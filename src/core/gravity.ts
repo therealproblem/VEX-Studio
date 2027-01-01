@@ -31,10 +31,20 @@ const STILL = 2.5
  * stops a thin part that falls fast: the engine lets that sink into any other, or pass through it. The box is the one inside
  * the part's rounded corners, or a beam would be stopped by what is beside its end as it turns. Inside a wheel that box is half
  * of the one around it, and inside the shortest beam 0.6 of it, so a part with a box below `ROUND` is round, and no box.
+ * shortcut: what meets a beam at its edge sinks in by 2 mm, as far as its box is smaller there. Upgrade once the engine stops fast
+ * parts at rounded shapes as well.
  */
 const APART = { solid: 5, feet: 3 }
 const BOXY = 0.8
 const ROUND = 0.55
+/**
+ * A bent part is cut along a grid of half the distance between holes, which the sides of VEX parts lie on. It is cut if its pieces
+ * take up less than `most` of the solid around it.
+ * shortcut: a part stays whole, and so counts as filled in, if the box around it has more than `cells` cells or if it comes out in
+ * more than `pieces`: a wheel, a tire, a curved panel. Those would take longer to cut than all the rest of the start. Upgrade by
+ * cutting parts when they are converted.
+ */
+const CUT = { cell: 6.35, most: 0.9, cells: 128, pieces: 12 }
 /** Thinning has to leave this much of a solid. Of a narrow part it can leave nothing. */
 const ENOUGH = 0.5
 const FOOT = 0.1
@@ -42,6 +52,8 @@ const FOOT = 0.1
 const OMNI = { part: '228-2536', friction: 0.1 }
 /** A motor gives this far, in radians, at its full torque, and resists what turns it faster or slower than it wants to go by this much. */
 const SERVO = { gives: 0.02, damping: 2e8 }
+/** A motor is stuck once it has got no further for this many seconds than a tenth of its speed would take it. */
+const STUCK = 0.3
 /**
  * What geared bodies are at least as hard to turn as, in g mm²: the works inside a motor for its own shaft, and as much of that for
  * the others as gets through to them. The solver hands forces on from body to body, and between very light ones it takes too long.
@@ -103,9 +115,85 @@ function thin(points: Vec3[], most: number): Vec3[] {
   return kept
 }
 
+/** What is left of a flat shape on one side of a plane across an axis. */
+function clip(shape: Vec3[], axis: number, at: number, isBelow: boolean): Vec3[] {
+  const isIn = (p: Vec3) => (isBelow ? p[axis] <= at : p[axis] >= at)
+  return shape.flatMap((p, i) => {
+    const q = shape[(i + 1) % shape.length]
+    if (isIn(p) === isIn(q)) return isIn(p) ? [p] : []
+    const cut = add(p, add(q, p, -1), (at - p[axis]) / (q[axis] - p[axis]))
+    return isIn(p) ? [p, cut] : [cut]
+  })
+}
+
+/**
+ * The corners of each piece of a part that isn't convex, from all its `corners`. Its surface is cut along a grid, and cells with something in them are
+ * joined to a block for as long as a whole layer of them is there. So the two legs of an L come out as two pieces, and no piece
+ * fills in a hollow wider than a cell. Returns nothing for a part that stays whole.
+ */
+function cutUp({ indices, box }: Part, corners: Vec3[]): Vec3[][] {
+  const sides = add(box[1], box[0], -1)
+  const count = sides.map((side) => Math.max(1, Math.ceil(side / CUT.cell - 0.15)))
+  if (count[0] * count[1] * count[2] > CUT.cells) return []
+  // The sides of a part are a hair inside the grid, so it lies in the middle of its cells.
+  const from = box[0].map((low, k) => low - (count[k] * CUT.cell - sides[k]) / 2)
+  const key = ([i, j, k]: number[]) => (i * count[1] + j) * count[2] + k
+  /** All cells from `low` to `high`. */
+  const among = (low: number[], high: number[]) => {
+    const cells: number[][] = []
+    for (let i = low[0]; i <= high[0]; i++) for (let j = low[1]; j <= high[1]; j++) for (let k = low[2]; k <= high[2]; k++) cells.push([i, j, k])
+    return cells
+  }
+  /** The cell that each corner lies in, and the number of that cell. */
+  const lies = corners.map((p) => p.map((at, k) => Math.min(count[k] - 1, Math.max(0, Math.floor((at - from[k]) / CUT.cell)))))
+  const cell = lies.map(key)
+  /** Which block each cell is in: none if nothing is in it, and -1 until it is in one. */
+  const blockOf: (number | undefined)[] = []
+  for (const at of cell) blockOf[at] = -1
+  /** Each triangle that reaches into more than one cell, with the cells that it reaches from and to. */
+  const wide: { own: Vec3[]; low: number[]; high: number[] }[] = []
+  for (let n = 0; n < indices.length; n += 3) {
+    const [a, b, c] = [indices[n], indices[n + 1], indices[n + 2]]
+    if (cell[a] === cell[b] && cell[a] === cell[c]) continue
+    const [low, high] = [Math.min, Math.max].map((most) => [0, 1, 2].map((k) => most(lies[a][k], lies[b][k], lies[c][k])))
+    wide.push({ own: [corners[a], corners[b], corners[c]], low, high })
+  }
+  /** What of a triangle lies in the cells from `low` to `high`. */
+  const within = (triangle: (typeof wide)[number], low: number[], high: number[]) => {
+    let shape = triangle.own
+    for (let axis = 0; axis < 3 && shape.length; axis++) {
+      if (triangle.low[axis] < low[axis]) shape = clip(shape, axis, from[axis] + low[axis] * CUT.cell, false)
+      if (triangle.high[axis] > high[axis]) shape = clip(shape, axis, from[axis] + (high[axis] + 1) * CUT.cell, true)
+    }
+    return shape
+  }
+  // A triangle can pass through cells that none of its corners lie in.
+  for (const triangle of wide)
+    for (const at of among(triangle.low, triangle.high)) if (blockOf[key(at)] === undefined && within(triangle, at, at).length) blockOf[key(at)] = -1
+  const blocks: [number[], number[]][] = []
+  const order = [0, 1, 2].sort((a, b) => count[b] - count[a])
+  for (const low of among([0, 0, 0], count.map((n) => n - 1))) {
+    if (blockOf[key(low)] !== -1) continue
+    const high = [...low]
+    for (const axis of order)
+      while (high[axis] + 1 < count[axis] && among(low.with(axis, high[axis] + 1), high.with(axis, high[axis] + 1)).every((at) => blockOf[key(at)] === -1)) high[axis]++
+    for (const at of among(low, high)) blockOf[key(at)] = blocks.length
+    blocks.push([low, high])
+  }
+  if (blocks.length < 2 || blocks.length > CUT.pieces) return []
+  const pieces = blocks.map((): Vec3[] => [])
+  cell.forEach((at, n) => pieces[blockOf[at]!].push(corners[n]))
+  for (const triangle of wide)
+    blocks.forEach(([low, high], n) => {
+      const shape = within(triangle, low, high)
+      if (shape !== triangle.own) pieces[n].push(...shape) // one that was not cut lies in the block whole, and its corners are in already
+    })
+  return pieces
+}
+
 /**
  * A part as solid pieces.
- * shortcut: a U-shaped part counts as filled in, except where chain goes. Upgrade when loose parts have to sit inside others.
+ * shortcut: a part that looks like a box from outside counts as one, even if it is hollow. Upgrade when one gets in the way.
  */
 function solidsOf(part: Part, { corners, volume }: ReturnType<typeof wrap>, world: World): Solid[] {
   const solid = (around: Vec3[]): Solid[] => (around.length ? [{ shape: new RAPIER.ConvexPolyhedron(new Float32Array(around.flat())), position: [0, 0, 0], rotation: NO_TURN }] : [])
@@ -125,7 +213,7 @@ function solidsOf(part: Part, { corners, volume }: ReturnType<typeof wrap>, worl
   if (b !== undefined)
     for (const i of [0, 1])
       for (const j of [0, 1]) {
-        const by = Math.min(...corners.map((p) => Math.hypot(p[a] - part.box[i][a], p[b] - part.box[j][b]))) / Math.SQRT2
+        const by = corners.reduce((least, p) => Math.min(least, Math.hypot(p[a] - part.box[i][a], p[b] - part.box[j][b])), Infinity) / Math.SQRT2
         cut[i][a] = Math.max(cut[i][a], by)
         cut[j][b] = Math.max(cut[j][b], by)
       }
@@ -133,14 +221,20 @@ function solidsOf(part: Part, { corners, volume }: ReturnType<typeof wrap>, worl
   const [x, y, z] = add(high, low, -1)
   const all = sides[0] * sides[1] * sides[2]
   if (!gaps.length && volume > BOXY * all && x * y * z > ROUND * all) {
-    const [half, tall, deep] = [x, y, z].map((side) => Math.max(0.1, (side - TOUCHING) / 2))
-    return [{ shape: new RAPIER.Cuboid(half, tall, deep), position: mean([low, high]), rotation: NO_TURN }]
+    const half = [x, y, z].map((side) => Math.max(0.1, (side - TOUCHING) / 2))
+    return [{ shape: new RAPIER.Cuboid(half[0], half[1], half[2]), position: mean([low, high]), rotation: NO_TURN }]
   }
   if (!gaps.length) {
-    const fewer = wrap(thin(corners, APART.solid), world)
-    const middle = mean(part.box)
-    // Each corner moves in by half of what touching parts overlap, but not past the middle of a thin part.
-    return solid((fewer.volume > ENOUGH * volume ? fewer.corners : corners).map((p) => p.map((at, k) => at - Math.max(-TOUCHING / 2, Math.min(TOUCHING / 2, at - middle[k]))) as Vec3))
+    /** A solid with fewer corners, each moved in by half of what touching parts overlap, but not past the middle of a thin one. */
+    const smaller = (whole: ReturnType<typeof wrap>) => {
+      const fewer = wrap(thin(whole.corners, APART.solid), world)
+      const kept = fewer.volume > ENOUGH * whole.volume ? fewer.corners : whole.corners
+      const middle = mean(kept)
+      return solid(kept.map((p) => p.map((at, k) => at - Math.max(-TOUCHING / 2, Math.min(TOUCHING / 2, at - middle[k]))) as Vec3))
+    }
+    const pieces = cutUp(part, points).map((piece) => wrap(piece, world)).filter((piece) => piece.volume > 1)
+    const isBent = pieces.length > 1 && pieces.reduce((sum, piece) => sum + piece.volume, 0) < CUT.most * volume
+    return (isBent ? pieces : [{ corners, volume }]).flatMap(smaller)
   }
   // A sprocket is a round middle with a piece for each tooth, so that the bars of a chain fit in between.
   const [{ at, dir, lean }] = gaps
@@ -237,33 +331,39 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
 
   const hulls = new Map([...new Set(model.map((p) => p.part))].map((id) => [id, wrap(pointsIn(library.get(id)!.positions), world)]))
   const solids = new Map([...hulls].map(([id, own]) => [id, solidsOf(library.get(id)!, own, world)]))
-  /** The solid pieces of a part, where it is at the start. */
+  /** The solid pieces of a part, where it is. */
   const piecesOf = (p: PlacedPart) => solids.get(p.part)!.map((s) => ({ shape: s.shape, at: vector(placed(p, s.position)), turned: quaternion(compose(p.rotation, s.rotation)) }))
   /**
-   * The parts of other bodies that each part is in at the start: a shaft is in the holes of a beam, a gear between the teeth of the
-   * next, and anything in a hollow part, which counts as filled in. Pushing those apart would burst the robot, so a part never
-   * touches what it is in. All other parts push each other, also those of two bodies that share a hinge.
+   * The parts of other bodies that each part is in, as built or at the start: a shaft is in the holes of a beam, a gear between the
+   * teeth of the next, a chain link in the one before, and anything in a hollow part, which counts as filled in. Pushing those apart
+   * would burst the robot, so a part never touches what it is in. All other parts push each other, also those of two bodies that
+   * share a hinge.
    */
   const into = new Map<number, Set<number>>()
-  const reach = new Map([...starts.values()].map((p) => [p.id, AXES.map((axis) => spanAlong(p, library.get(p.part)!, axis))]))
-  bodies.forEach((members, a) =>
-    bodies.slice(0, a).forEach((others, b) => {
-      if (isFollowing[a] || isFollowing[b]) return
-      for (const p of members.map((p) => starts.get(p.id)!))
-        for (const q of others.map((q) => starts.get(q.id)!)) {
-          if (reach.get(p.id)!.some(([low, high], k) => low > reach.get(q.id)![k][1] || high < reach.get(q.id)![k][0])) continue
-          if (!piecesOf(p).some((s) => piecesOf(q).some((t) => s.shape.intersectsShape(s.at, s.turned, t.shape, t.at, t.turned)))) continue
-          into.set(p.id, (into.get(p.id) ?? new Set()).add(q.id))
-          into.set(q.id, (into.get(q.id) ?? new Set()).add(p.id))
-        }
-    }),
-  )
+  for (const poses of new Set([model, now])) {
+    const where = new Map(poses.map((p) => [p.id, { p, reach: AXES.map((axis) => spanAlong(p, library.get(p.part)!, axis)) }]))
+    bodies.forEach((members, a) =>
+      bodies.slice(0, a).forEach((others, b) => {
+        if (isFollowing[a] || isFollowing[b]) return
+        for (const { p, reach } of members.map((p) => where.get(p.id)!))
+          for (const { p: q, reach: other } of others.map((q) => where.get(q.id)!)) {
+            if (reach.some(([low, high], k) => low > other[k][1] || high < other[k][0])) continue
+            if (!piecesOf(p).some((s) => piecesOf(q).some((t) => s.shape.intersectsShape(s.at, s.turned, t.shape, t.at, t.turned)))) continue
+            into.set(p.id, (into.get(p.id) ?? new Set()).add(q.id))
+            into.set(q.id, (into.get(q.id) ?? new Set()).add(p.id))
+          }
+      }),
+    )
+  }
   /** The same for the engine: for each shape that is in others, one of its parts and what those are in. */
   const inside = new Map<number, { id: number; into: Set<number> }>()
   /** The engine only asks when it is also given a place for its messages. */
   const events = new RAPIER.EventQueue(true)
   const asked = {
-    filterContactPair: (one: number, two: number) => (inside.get(one)?.into.has(inside.get(two)?.id ?? NaN) ? null : RAPIER.SolverFlags.COMPUTE_IMPULSE),
+    filterContactPair(one: number, two: number) {
+      const [a, b] = [inside.get(one), inside.get(two)]
+      return a && b && a.into.has(b.id) ? null : RAPIER.SolverFlags.COMPUTE_IMPULSE
+    },
     filterIntersectionPair: () => true,
   }
   /** The outermost point of each body. The middle of a wheel or a swinging arm can stay where it is. */
@@ -287,7 +387,6 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
       shape.setMass(massOf(library.get(part)!) * same.length).setFriction(hasLink ? 0.2 : 0.5).setCollisionGroups(TOUCHES.solid).setSolverGroups(0)
       const solid = world.createCollider(shape.setActiveHooks(into.has(id) ? RAPIER.ActiveHooks.FILTER_CONTACT_PAIRS : 0), body)
       if (into.has(id)) inside.set(solid.handle, { id, into: into.get(id)! })
-      ;((globalThis as any).__ids ??= new Map()).set(solid.handle, same.map((p) => p.id))
     }
     const isOmni = members.some((p) => p.part === OMNI.part)
     function standOn(parts: PlacedPart[], touches: number, grams = 0) {
@@ -311,7 +410,6 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
   // A first step of no length finds what touches, and solids don't push yet. Without it chain is pulled off its teeth before they are felt.
   // Nothing is joined yet: joints come out of such a step with their bodies moving, at up to 400 mm/s from a pose that Motion left,
   // and that can throw an arm further than its motor takes it back.
-  ;(globalThis as any).__hit = { world, held, bodies, RAPIER, inside, into, bodyOf, starts, solids, piecesOf }
   world.timestep = 1e-9
   world.step(events, asked)
   world.timestep = STEP
@@ -356,7 +454,7 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
   /** A joint that locks nothing. It can carry a motor, a brake or stops. */
   const link = (a: number, b: number, onA: Vec3 = [0, 0, 0], onB = onA, axis: Vec3 = [1, 0, 0], locks = 0 as JointAxesMask) =>
     world.createImpulseJoint(RAPIER.JointData.generic(vector(onA), vector(onB), vector(axis), locks), held[a], held[b], true)
-  const motors: { hinge: Hinge; joint: RevoluteImpulseJoint; axis: Vec3; angle: number; goal: number; stuck: number; carries: number }[] = []
+  const motors: { hinge: Hinge; joint: RevoluteImpulseJoint; axis: Vec3; angle: number; goal: number; told: number; from: number; stuck: number; carries: number }[] = []
   for (const hinge of hinges) {
     const { between: [a, b], at, kind, stops } = hinge
     const axis = rotate(own[a].rotation, hinge.axis)
@@ -371,7 +469,6 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
     if (to === b) world.createMultibodyJoint(between(onA, onB), held[a], held[b], true)
     if (to === a) world.createMultibodyJoint(between(onB, onA), held[b], held[a], true)
     const beside = to === undefined ? world.createImpulseJoint(between(onA, onB), held[a], held[b], true) : link(a, b, onA, onB, axis)
-    if (kind === 'link') beside.setContactsEnabled(false) // the links of a chain turn in each other
     if (kind === 'ball') continue
     const joint = new (kind === 'slide' ? RAPIER.PrismaticImpulseJoint : RAPIER.RevoluteImpulseJoint)(world.impulseJoints.raw, world.bodies, beside.handle)
     if (kind === 'link' && stops) {
@@ -380,7 +477,7 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
       joint.setLimits(stops[0] - gone, stops[1] - gone)
     }
     joint.configureMotorModel(RAPIER.MotorModel.ForceBased)
-    if (kind === 'motor') motors.push({ hinge, joint, axis, angle: 0, goal: 0, stuck: 0, carries: 0 })
+    if (kind === 'motor') motors.push({ hinge, joint, axis, angle: 0, goal: 0, told: 0, from: 0, stuck: 0, carries: 0 })
     else if (GRIP[kind]) {
       joint.configureMotorVelocity(0, 1e12)
       joint.setMotorMaxForce(GRIP[kind])
@@ -465,7 +562,9 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
       const [one, two] = hinge.between.map((i) => poseOf(held[i]).rotation)
       const turned = least(angleBetween(rotate(one, anySide(axis)), rotate(two, anySide(axis)), rotate(one, axis)) - motor.angle)
       motor.angle += turned
-      motor.stuck = wanted && Math.abs(turned) < 0.1 * SPEED * STEP ? motor.stuck + STEP : 0
+      // How long it has got no further the way it is told to turn, which also counts while it trembles at what stops it.
+      if (wanted && wanted === motor.told && wanted * (motor.angle - motor.from) < 0.1 * SPEED * STUCK) motor.stuck += STEP
+      else [motor.told, motor.from, motor.stuck] = [wanted, motor.angle, 0]
       // It never runs ahead of what it turns by more than its full torque takes. How far ahead it is tells what it carries. While a
       // hand pulls at a part of its robot, one that is off goes on carrying just that, and gives way to the hand.
       const gives = !wanted && rootOf[hinge.between[0]] === grip?.other
@@ -474,7 +573,9 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
       motor.goal = motor.angle + Math.max(low, Math.min(high, motor.goal - motor.angle))
       if (!gives) motor.carries = motor.goal - motor.angle
       joint.setFrameX2(quaternion(compose(turn(axis, -motor.goal), turnBetween([1, 0, 0], axis))))
-      joint.configureMotor(0, way * SPEED, (2 * GRIP.motor) / SERVO.gives, SERVO.damping) // twice, as the engine goes by the sine of half the angle
+      // Twice as stiff, as the engine goes by the sine of half the angle. One that is stuck no longer strives for its speed: it pushes
+      // on as hard, but would hammer on what stops it.
+      joint.configureMotor(0, motor.stuck > STUCK ? 0 : way * SPEED, (2 * GRIP.motor) / SERVO.gives, SERVO.damping)
       joint.setMotorMaxForce(gives ? (GRIP.motor * (Math.abs(motor.carries) + slack)) / SERVO.gives : GRIP.motor)
       motor.goal += way * SPEED * STEP
     }
@@ -583,7 +684,7 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
     clicks: works.clicks,
     switchMotor: works.switchMotor,
     /** Whether a motor runs but can't turn what it is on. */
-    isStalled: () => motors.some((m) => m.stuck > 0.3),
+    isStalled: () => motors.some((m) => m.stuck > STUCK),
     /** A spot on a part, for a hand to hold it there. There is none on what only goes around with a chain. */
     spotIn(id: number, at: Vec3): Vec3 | undefined {
       const i = bodyOf.get(id)
