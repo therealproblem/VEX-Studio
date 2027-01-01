@@ -157,6 +157,12 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     for (const p of drive) expect(distance(at(p.id), p.position)).toBeLessThan(4)
   })
 
+  test('a hand can hold a sprocket, but not the chain that goes around with it', async () => {
+    const gravity = await startGravity(drive, [], shapesOf(drive))
+    expect(gravity.spotIn(SPROCKET, [0, 0, 0])).toBeDefined()
+    expect(gravity.spotIn(100, [0, 0, 0])).toBeUndefined()
+  })
+
   test('chain that Motion left between two teeth stays on too', async () => {
     const motion = startMotion(drive, [], shapesOf(drive))
     const [WHEEL, middle] = [5, drive.find((p) => p.id === 5)!.position]
@@ -329,6 +335,61 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     for (const id of [SHOULDER, SHOULDER]) gravity.switchMotor(id) // the other way around, then off
     for (let i = 0; i < 120; i++) gravity.advance(1 / 60)
     expect(Math.abs(heightIn(gravity.parts()) - now)).toBeLessThan(2)
+  })
+
+  /** Lets time pass, with a hand that takes a spot of a part this far from where it is, within a second. */
+  function pullBy(gravity: Awaited<ReturnType<typeof startGravity>>, id: number, from: Vec3, by: Vec3, seconds: number) {
+    const at = gravity.spotIn(id, from)!
+    for (let i = 1; i <= seconds * 60; i++) gravity.advance(1 / 60, { id, at, to: add(from, by, Math.min(1, i / 60)) })
+  }
+  const wait = (gravity: Awaited<ReturnType<typeof startGravity>>, seconds: number) => {
+    for (let i = 0; i < seconds * 60; i++) gravity.advance(1 / 60)
+    return gravity.parts()
+  }
+
+  // Its arm is geared down so far that no hand moves it unless the motor gives way, and two of its wheels are geared together.
+  test('a hand lifts an arm against its motor and turns a wheel on the spot, and both stay as they are left', async () => {
+    const [BRAIN, CLAW, WHEEL] = [96, 253, 10]
+    const parts = read('clawbot-gen1', 'src/demos')
+    const gravity = await startGravity(parts, [], shapesOf(parts))
+    const find = (now: PlacedPart[], id: number) => now.find((p) => p.id === id)!
+    const start = wait(gravity, 1.5)
+    const risen = (now: PlacedPart[]) => find(now, CLAW).position[1] - find(start, CLAW).position[1]
+
+    pullBy(gravity, CLAW, find(start, CLAW).position, [0, 60, 0], 1.5)
+    const up = risen(gravity.parts())
+    expect(up).toBeGreaterThan(30)
+    const lifted = wait(gravity, 2)
+    expect(Math.abs(risen(lifted) - up)).toBeLessThan(2)
+
+    // The rim of the wheel, pushed along at its top.
+    pullBy(gravity, WHEEL, add(find(lifted, WHEEL).position, [0, 28, 0]), [50, 0, 0], 1.5)
+    const turned = wait(gravity, 2)
+    expect(Math.acos(dot(rotate(find(turned, WHEEL).rotation, [1, 0, 0]), rotate(find(lifted, WHEEL).rotation, [1, 0, 0])))).toBeGreaterThan(0.7)
+    expect(Math.abs(risen(turned) - up)).toBeLessThan(2)
+    expect(distance(find(turned, BRAIN).position, find(start, BRAIN).position)).toBeLessThan(1)
+    expect(gravity.advance(1 / 60)).toBe(false)
+  })
+
+  // A hand that only held one spot let it swing around, and it came down on its side.
+  test('a robot that is carried by its brain stays upright, and stands on its wheels again once it is let go', async () => {
+    const BRAIN = 134
+    const parts = read('clawbot', 'src/demos')
+    const gravity = await startGravity(parts, [], shapesOf(parts))
+    const brain = (now: PlacedPart[]) => now.find((p) => p.id === BRAIN)!
+    const start = wait(gravity, 1.5)
+    const leans = (now: PlacedPart[]) => Math.acos(Math.min(1, dot(rotate(brain(now).rotation, [0, 1, 0]), rotate(brain(start).rotation, [0, 1, 0]))))
+    const gone = (now: PlacedPart[]) => add(brain(now).position, brain(start).position, -1)
+
+    pullBy(gravity, BRAIN, brain(start).position, [0, 100, 200], 2)
+    const carried = gravity.parts()
+    expect(distance(gone(carried), [0, 100, 200])).toBeLessThan(5)
+    expect(leans(carried)).toBeLessThan(0.05)
+    const down = wait(gravity, 3)
+    expect(Math.abs(gone(down)[1])).toBeLessThan(1)
+    expect(distance(gone(down), [0, 0, 200])).toBeLessThan(10)
+    expect(leans(down)).toBeLessThan(0.02)
+    expect(gravity.advance(1 / 60)).toBe(false)
   })
 
   test('gears turn a wheel 25 times as fast as their motor', async () => {

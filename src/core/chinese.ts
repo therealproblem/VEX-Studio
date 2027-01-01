@@ -150,8 +150,8 @@ export const CHINESE = {
     '选择一个步骤，或使用方向键。拖动转动视角，滚动缩放。按 Esc 返回搭建。',
   'This is how the manual prints. Drag a picture to turn it. Change steps under Steps. Esc goes back to building.':
     '这是搭建说明的打印效果。拖动图片可转动视角。可在“步骤”中修改步骤。按 Esc 返回搭建。',
-  'This is what gravity does to your robot. Click a motor, or use the arrow keys and Enter, to run, reverse and stop it. Drag to look around. Your robot stays as built. Esc goes back to building.':
-    '这是机器人受重力作用的样子。点击电机，或使用方向键和 Enter，可让它转动、反转和停止。拖动转动视角。你搭建的机器人保持不变。按 Esc 返回搭建。',
+  'This is what gravity does to your robot. Drag a part to pull at it, and empty space to look around. Click a motor, or use the arrow keys and Enter, to run, reverse and stop it. Your robot stays as built. Esc goes back to building.':
+    '这是机器人受重力作用的样子。拖动零件可以用手拉它，拖动空白处转动视角。点击电机，或使用方向键和 Enter，可让它转动、反转和停止。你搭建的机器人保持不变。按 Esc 返回搭建。',
   'A motor is stuck. What it turns is too heavy, or something is in its way.': '有电机卡住了。它带动的东西太重，或者被挡住了。',
   'Gravity stopped working. Try it again.': '重力功能出错，请重试。',
   'Drag a part, and all that is joined or geared to it moves along. Click a motor, or use the arrow keys and Enter, to run, reverse and stop it. Your robot stays as built. Esc goes back to building.':

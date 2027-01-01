@@ -114,7 +114,7 @@ function render() {
           ? t('This is how the manual prints. Drag a picture to turn it. Change steps under Steps. Esc goes back to building.')
           : mode === 'motion'
             ? t('Drag a part, and all that is joined or geared to it moves along. Click a motor, or use the arrow keys and Enter, to run, reverse and stop it. Your robot stays as built. Esc goes back to building.')
-            : t('This is what gravity does to your robot. Click a motor, or use the arrow keys and Enter, to run, reverse and stop it. Drag to look around. Your robot stays as built. Esc goes back to building.'),
+            : t('This is what gravity does to your robot. Drag a part to pull at it, and empty space to look around. Click a motor, or use the arrow keys and Enter, to run, reverse and stop it. Your robot stays as built. Esc goes back to building.'),
     )
     if (isMoving()) showMoving(wholeRobot())
     return
@@ -759,7 +759,7 @@ canvas.addEventListener(
     const hit = carry || wiring || (mode !== 'build' && !isMoving()) ? null : view.pick(pointer.x, pointer.y)
     const cable = history.present.cables?.find((c) => c.id === hit?.id)
     if (canStretch()) aim()
-    const isLoose = mode === 'build' || (hit && play?.take(hit.id, hit.at))
+    const isLoose = mode === 'build' || (hit && (play ?? fall)?.take(hit.id, hit.at))
     press = { ...pointer, hit, part: cable || !isLoose ? null : hit, cable: cable && !cable.rope && mode === 'build' ? hit : null, row: canStretch() ? carry!.pose : null, around: e.shiftKey, moved: false }
     // Dragging a part moves it or lays a row of it, and dragging a cable pulls it. Dragging anywhere else turns the camera.
     view.controls.enabled = !press.part && !press.cable && !press.row
@@ -773,7 +773,7 @@ canvas.addEventListener('pointermove', (e) => {
   if (press) press.around = e.shiftKey
   // Shift-drag waits a little longer, to be sure which way the pull goes.
   if (press && Math.hypot(pointer.x - press.x, pointer.y - press.y) > (e.shiftKey ? 12 : 4)) press.moved = true
-  if (play) return press?.moved && press.part ? play.pull(view.asDeepAs(pointer.x, pointer.y, press.part.at)) : undefined
+  if (isMoving()) return press?.moved && press.part ? (play ?? fall)?.pull(view.asDeepAs(pointer.x, pointer.y, press.part.at)) : undefined
   if (press?.moved && press.part && !carry) {
     const { id, at } = press.part
     if (!selected.has(id)) selected = new Set([id])
@@ -791,7 +791,7 @@ canvas.addEventListener('pointerup', (e) => {
   const done = press
   press = null
   view.controls.enabled = true
-  play?.letGo()
+  ;(play ?? fall)?.letGo()
   if (e.button !== 0 || !done) return pull || wiring?.moving ? drop(false) : undefined
   if (isMoving()) return done.moved || !done.hit ? undefined : switchMotor(done.hit.id)
   if (pull) return drop(true)
@@ -825,7 +825,7 @@ canvas.addEventListener('pointercancel', () => {
   if (press?.row) carry!.parts = [carry!.lead]
   press = null
   view.controls.enabled = true
-  play?.letGo()
+  ;(play ?? fall)?.letGo()
   if (carry?.kind === 'move' || pull || wiring?.moving) drop(false)
 })
 

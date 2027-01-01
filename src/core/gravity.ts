@@ -1,4 +1,4 @@
-import RAPIER, { type JointAxesMask, type RevoluteImpulseJoint, type RigidBody, type Shape, type World } from '@dimforge/rapier3d-compat'
+import RAPIER, { type ImpulseJoint, type JointAxesMask, type JointAxis, type RevoluteImpulseJoint, type RigidBody, type Shape, type World } from '@dimforge/rapier3d-compat'
 import { spanAlong } from './blocking.ts'
 import { GRAVITY, GRIP, isLink, massOf, type Hinge } from './bodies.ts'
 import type { Tether } from './cables.ts'
@@ -47,6 +47,12 @@ const ROTOR = { own: 1e5, least: 1e3, most: 1e6, idle: 5e3 }
 const TOUCHES = { solid: 0x0001_0001, feet: 0x0002_0004, floor: 0x0004_0002 }
 /** Each tread touches only a floor of its own. There is room for 13 of them. */
 const treadTouches = (nth: number) => 0x0001_0001 << (3 + (nth % 13))
+/**
+ * A hand pulls the spot it holds towards the pointer as a spring does, with `force` at most, of which 1e6 is a newton. It pulls that
+ * hard once the pointer is `reach` millimetres away. What it carries whole it also keeps from turning, as a hand `wide` millimetres
+ * wide would. A motor that is off gives way to it at the torque `yields`, on top of what the motor carries.
+ */
+const HAND = { force: 2e7, reach: 5, wide: 100, yields: 2e7 }
 /** Loaded only once. A second time would take the memory away from robots that are falling already. */
 const engine = RAPIER.init()
 
@@ -113,6 +119,13 @@ function solidsOf(part: Part, { corners, volume }: ReturnType<typeof wrap>, worl
 }
 
 export type Gravity = Awaited<ReturnType<typeof startGravity>>
+
+/** A spot on a part, as `spotIn` gives it, and where a hand wants it. */
+export interface Hold {
+  id: number
+  at: Vec3
+  to: Vec3
+}
 
 const NOWHERE: Pose = { position: [0, 0, 0], rotation: NO_TURN }
 function poseOf(body: RigidBody): Pose {
@@ -242,6 +255,8 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
    */
   const tree = new Map<Hinge, number>()
   const roots = new Set<number>()
+  /** The heaviest body of the piece that each body is in. */
+  const rootOf = bodies.map((_, i) => i)
   const grams = bodies.map((members) => members.reduce((sum, p) => sum + massOf(library.get(p.part)!), 0))
   const found = new Set<number>()
   for (const root of [...bodies.keys()].sort((a, b) => grams[b] - grams[a])) {
@@ -257,6 +272,7 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
         tree.set(hinge, to)
       }
     }
+    for (const body of piece) rootOf[body] = root
   }
 
   /** A joint that locks nothing. It keeps two bodies from touching, and can carry a motor, a brake or stops. */
@@ -265,7 +281,7 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
     joint.setContactsEnabled(false)
     return joint
   }
-  const motors: { hinge: Hinge; joint: RevoluteImpulseJoint; axis: Vec3; angle: number; goal: number; stuck: number }[] = []
+  const motors: { hinge: Hinge; joint: RevoluteImpulseJoint; axis: Vec3; angle: number; goal: number; stuck: number; carries: number }[] = []
   for (const hinge of hinges) {
     const { between: [a, b], at, kind, stops } = hinge
     const axis = rotate(own[a].rotation, hinge.axis)
@@ -289,7 +305,7 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
       joint.setLimits(stops[0] - gone, stops[1] - gone)
     }
     joint.configureMotorModel(RAPIER.MotorModel.ForceBased)
-    if (kind === 'motor') motors.push({ hinge, joint, axis, angle: 0, goal: 0, stuck: 0 })
+    if (kind === 'motor') motors.push({ hinge, joint, axis, angle: 0, goal: 0, stuck: 0, carries: 0 })
     else if (GRIP[kind]) {
       joint.configureMotorVelocity(0, 1e12)
       joint.setMotorMaxForce(GRIP[kind])
@@ -375,11 +391,16 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
       const turned = least(angleBetween(rotate(one, anySide(axis)), rotate(two, anySide(axis)), rotate(one, axis)) - motor.angle)
       motor.angle += turned
       motor.stuck = wanted && Math.abs(turned) < 0.1 * SPEED * STEP ? motor.stuck + STEP : 0
-      // It never runs ahead of what it turns by more than its full torque takes.
-      motor.goal = motor.angle + Math.max(-SERVO.gives, Math.min(SERVO.gives, motor.goal - motor.angle))
+      // It never runs ahead of what it turns by more than its full torque takes. How far ahead it is tells what it carries. While a
+      // hand pulls at a part of its robot, one that is off goes on carrying just that, and gives way to the hand.
+      const gives = !wanted && rootOf[hinge.between[0]] === grip?.other
+      const slack = (HAND.yields / GRIP.motor) * SERVO.gives
+      const [low, high] = gives ? [motor.carries - slack, motor.carries + slack] : [-SERVO.gives, SERVO.gives]
+      motor.goal = motor.angle + Math.max(low, Math.min(high, motor.goal - motor.angle))
+      if (!gives) motor.carries = motor.goal - motor.angle
       joint.setFrameX2(quaternion(compose(turn(axis, -motor.goal), turnBetween([1, 0, 0], axis))))
       joint.configureMotor(0, way * SPEED, (2 * GRIP.motor) / SERVO.gives, SERVO.damping) // twice, as the engine goes by the sine of half the angle
-      joint.setMotorMaxForce(GRIP.motor)
+      joint.setMotorMaxForce(gives ? (GRIP.motor * (Math.abs(motor.carries) + slack)) / SERVO.gives : GRIP.motor)
       motor.goal += way * SPEED * STEP
     }
   }
@@ -438,6 +459,64 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
   })
   chains.take(starts)
 
+  /** Makes springs of some directions of a joint. Each pulls with at most this much, and is damped for what weighs this much. */
+  function spring(joint: ImpulseJoint, axes: JointAxis[], most: number, stiff: number, weight: number) {
+    // The engine only lets a ball joint set these one direction at a time, so the joint is taken for one.
+    const springs = new RAPIER.SphericalImpulseJoint(world.impulseJoints.raw, world.bodies, joint.handle)
+    for (const axis of axes) {
+      springs.configureMotorModel(axis, RAPIER.MotorModel.ForceBased)
+      springs.configureMotorPosition(axis, 0, stiff, 2 * Math.sqrt(stiff * weight))
+      springs.setMotorMaxForce(axis, most)
+    }
+  }
+  /** The hand. It is where the pointer is, but never further ahead of the spot it holds than it takes to pull with all its force. */
+  const hand = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased())
+  /** What the other hand rests on. */
+  const table = world.createRigidBody(RAPIER.RigidBodyDesc.fixed())
+  /** The spot that the hand holds, and the body that the other hand holds meanwhile. */
+  let grip: { id: number; at: Vec3; joints: ImpulseJoint[]; other?: number } | null = null
+  /**
+   * Takes hold of a spot, takes the hand to where the pointer is, and lets go. The heaviest body of a robot takes all of it along,
+   * the way it stands, and the hand is strong enough to carry that. Any other part moves on its hinges, while the other hand holds
+   * the heaviest body where it is.
+   * shortcut: so a robot can't be dragged along or tipped over by its arm. Upgrade with a key that leaves the other hand out.
+   */
+  function moveHand(hold: Hold | null) {
+    if (grip && (!hold || hold.id !== grip.id || distance(hold.at, grip.at) > 1e-6)) {
+      for (const joint of grip.joints) world.removeImpulseJoint(joint, true)
+      grip = null
+    }
+    if (!hold) return
+    const i = bodyOf.get(hold.id)!
+    const spot = placed(poseOf(held[i]), hold.at)
+    const gap = distance(hold.to, spot)
+    const near = gap > HAND.reach ? add(spot, add(hold.to, spot, -1), HAND.reach / gap) : hold.to
+    if (!grip) {
+      const { LinX, LinY, LinZ, AngX, AngY, AngZ } = RAPIER.JointAxis
+      const root = rootOf[i]
+      const isWhole = i === root
+      const weight = isWhole ? togetherWith(i) : grams[i]
+      const most = isWhole ? Math.max(HAND.force, 2 * GRAVITY * weight) : HAND.force
+      hand.setTranslation(vector(near), true)
+      hand.setRotation(quaternion(poseOf(held[i]).rotation), true)
+      const joint = world.createImpulseJoint(RAPIER.JointData.generic(vector([0, 0, 0]), vector(hold.at), vector([1, 0, 0]), 0 as JointAxesMask), hand, held[i], true)
+      spring(joint, [LinX, LinY, LinZ], most, most / HAND.reach, weight)
+      if (isWhole) spring(joint, [AngX, AngY, AngZ], most * HAND.wide, (2 * most * HAND.wide ** 2) / HAND.reach, weight * HAND.wide ** 2) // twice, as for a motor
+      grip = { id: hold.id, at: hold.at, joints: [joint] }
+      if (!isWhole) {
+        // The other hand gives a little up and down. A wheel stands on small balls, and jams unless it can rise by a hair from one to the next.
+        const { position, rotation } = poseOf(held[root])
+        const all = RAPIER.JointAxesMask
+        const other = world.createImpulseJoint(RAPIER.JointData.generic(vector(position), vector([0, 0, 0]), vector([1, 0, 0]), all.LinX | all.LinZ | all.AngX | all.AngY | all.AngZ), table, held[root], true)
+        other.setLocalFrame2(vector([0, 0, 0]), quaternion(inverse(rotation)))
+        spring(other, [LinY], HAND.force, HAND.force / HAND.reach, togetherWith(root))
+        grip.joints.push(other)
+        grip.other = root
+      }
+    }
+    hand.setNextKinematicTranslation(vector(near))
+  }
+
   const spots = () => tips.map(placeOf)
   let behind = 0
   let quiet = 0
@@ -448,10 +527,16 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
     switchMotor: works.switchMotor,
     /** Whether a motor runs but can't turn what it is on. */
     isStalled: () => motors.some((m) => m.stuck > 0.3),
-    /** Lets time pass. Returns whether anything still moves. */
-    advance(seconds: number): boolean {
+    /** A spot on a part, for a hand to hold it there. There is none on what only goes around with a chain. */
+    spotIn(id: number, at: Vec3): Vec3 | undefined {
+      const i = bodyOf.get(id)
+      return i === undefined || isFollowing[i] ? undefined : within(poseOf(held[i]), at)
+    },
+    /** Lets time pass, with a hand pulling the spot it holds to where it is wanted. Returns whether anything still moves. */
+    advance(seconds: number, hold: Hold | null = null): boolean {
       // Below 30 frames a second it runs slower instead of falling further behind.
       for (behind = Math.min(behind + seconds, 1 / 30); behind >= STEP - 1e-9; behind -= STEP) {
+        moveHand(hold)
         runMotors()
         runTreads()
         setTeeth()
@@ -461,7 +546,7 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
         quiet += STEP
       }
       const now = spots()
-      if (running.size || now.some((at, i) => distance(at, before[i]) > STILL)) [before, quiet] = [now, 0]
+      if (hold || running.size || now.some((at, i) => distance(at, before[i]) > STILL)) [before, quiet] = [now, 0]
       return quiet < 1
     },
     /** Where the parts are now, in the order they were given. */

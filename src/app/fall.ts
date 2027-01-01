@@ -1,5 +1,6 @@
 import { tethersOf } from '../core/cables.ts'
 import { startCords } from '../core/cords.ts'
+import type { Hold } from '../core/gravity.ts'
 import type { Part } from '../core/part.ts'
 import type { PlacedPart, Project } from '../core/project.ts'
 import type { Vec3 } from '../core/vec.ts'
@@ -41,8 +42,8 @@ export function createLoop(move: (seconds: number) => boolean, isStuck: () => bo
 }
 
 /**
- * Puts the weight on a robot, lets it fall and lets its motors run, and shows it. It starts as it is built, unless it stands in
- * another way. The project itself never changes.
+ * Puts the weight on a robot, lets it fall, lets its motors run and lets a hand pull at it, and shows it. It starts as it is built,
+ * unless it stands in another way. The project itself never changes.
  */
 export async function startFall(
   { parts: all, cables = [] }: Project,
@@ -63,15 +64,18 @@ export async function startFall(
     return [...now, ...cords.parts(now)]
   }
 
+  /** Where a part was pressed, and the hand that pulls there once the pointer has moved. A click leaves the robot alone. */
+  let pressed: Omit<Hold, 'to'> | null = null
+  let hold: Hold | null = null
   let isBroken = false
   const loop = createLoop(
     (seconds) => {
-      const isMoving = gravity.advance(seconds)
+      const isMoving = gravity.advance(seconds, hold)
       const isSettling = cords.move(gravity.parts())
       show(partsNow())
       return isMoving || isSettling
     },
-    gravity.isStalled,
+    () => !hold && gravity.isStalled(), // a hand may hold a motor back
     onStuck,
     (error) => {
       isBroken = true
@@ -83,6 +87,20 @@ export async function startFall(
   return {
     parts: partsNow,
     motors: gravity.motors,
+    /** Takes hold of a part where it is touched, if a hand can hold it there. */
+    take(id: number, at: Vec3): boolean {
+      const spot = gravity.spotIn(id, at)
+      pressed = spot ? { id, at: spot } : null
+      return !!spot
+    },
+    pull(to: Vec3) {
+      if (!pressed) return
+      hold = { ...pressed, to }
+      loop.wake()
+    },
+    letGo() {
+      pressed = hold = null
+    },
     /** Runs a motor, turns it around, and then stops it. Returns whether it has anything to turn. */
     switchMotor(id: number): boolean {
       loop.remind()

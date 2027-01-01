@@ -152,7 +152,7 @@ test('gravity goes on from how Motion left the robot, in the same view', async (
   expect(errors).toEqual([])
 })
 
-test('under gravity, motors move the robot by click and by key, and one that is held up says so', async ({ page }, info) => {
+test('under gravity, motors move the robot by click and by key, one that is held up says so, and a hand lifts the arm', async ({ page }, info) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   const studio = new Studio(page)
@@ -172,12 +172,14 @@ test('under gravity, motors move the robot by click and by key, and one that is 
     return { x, y: y - 50 }
   }
 
-  // Dragging a motor only turns the camera.
+  // Dragging empty space only turns the camera.
   const from = await toMotor()
+  await page.mouse.move(450, 200)
   await page.mouse.down()
-  await page.mouse.move(from.x + 60, from.y, { steps: 5 })
+  await page.mouse.move(510, 200, { steps: 5 })
   await page.mouse.up()
-  expect(distance([from.x, from.y, 0], await toMotor().then(({ x, y }): Vec3 => [x, y, 0]))).toBeGreaterThan(5)
+  const motor = await toMotor()
+  expect(distance([from.x, from.y, 0], [motor.x, motor.y, 0])).toBeGreaterThan(5)
   expect(strayed(start, await studio.moving())).toBe(0)
 
   // The claw closes until its sides hold each other up. The next click opens it, and one more stops it.
@@ -191,6 +193,17 @@ test('under gravity, motors move the robot by click and by key, and one that is 
   await studio.click()
   const open = await settled(studio, closed)
   expect(strayedBy(BASE, start, open)).toBeLessThan(1)
+
+  // Dragging that motor lifts the arm it is on, whose own motor gives way. The base stays, and the arm stays up once it is let go.
+  await page.mouse.down()
+  await page.mouse.move(motor.x, motor.y - 60, { steps: 10 })
+  await expect.poll(() => soFar(CLAW_MOTOR, open)).toBeGreaterThan(15)
+  await page.screenshot({ path: info.outputPath('arm-lifted.png') })
+  await page.mouse.up()
+  const lifted = await settled(studio, open)
+  expect(strayedBy(CLAW_MOTOR, open, lifted)).toBeGreaterThan(10)
+  expect(strayedBy(BASE, open, lifted)).toBeLessThan(1)
+  await expect(message).toBeEmpty()
 
   // The first motor is for a wheel, which takes the robot along. Nothing has changed afterwards.
   await studio.press('ArrowRight', 'Enter')
