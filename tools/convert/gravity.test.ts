@@ -6,6 +6,7 @@ import { startGravity } from '../../src/core/gravity.ts'
 import { startMotion } from '../../src/core/motion.ts'
 import type { Part } from '../../src/core/part.ts'
 import { parseProject, type PlacedPart } from '../../src/core/project.ts'
+import { stretchTires } from '../../src/core/stretch.ts'
 import { add, compose, cross, distance, dot, inverse, least, NO_TURN, rotate, turn, type Vec3 } from '../../src/core/vec.ts'
 import { bigRobot } from '../big-robot.ts'
 
@@ -439,6 +440,24 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
       expect(gravity.isStalled()).toBe(true)
       expect(Math.abs(turned - real)).toBeLessThan(3)
     }
+  })
+
+  // Each finger of this claw has a small tire stretched around its tip, to grip with. It was drawn round, through the beams. And only
+  // a wheel fastens a tire, so the two were loose parts, and fell through the beams that they are built around.
+  test('a tire that is stretched around a finger of a claw takes the shape of its tip and stays on it', async () => {
+    const [TIRE, BEAM, ON_WHEEL] = [271, 261, 26]
+    const built = read('clawbot-gen1', 'src/demos')
+    const library = shapesOf(built)
+    const parts = stretchTires(built, library)
+    const find = (id: number) => parts.find((p) => p.id === id)!
+    // The tip is 25.1 mm by 12.4 mm, and the rubber around it is 5.9 mm thick and 6.3 mm wide.
+    const { box } = library.get(find(TIRE).part)!
+    expect(add(box[1], box[0], -1).map(Math.round)).toEqual([37, 24, 6])
+    expect(find(ON_WHEEL)).toBe(built.find((p) => p.id === ON_WHEEL))
+
+    const { at, areOne } = await letFall(parts, 2, parts, library)
+    expect(areOne(TIRE, BEAM)).toBe(true)
+    expect(distance(at(TIRE), find(TIRE).position)).toBeLessThan(2)
   })
 
   // This arm is built resting on a pin of its tower. It went through that pin, down to the floor.

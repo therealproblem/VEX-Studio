@@ -154,10 +154,12 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHe
     for (const b of slides.filter((s) => s.isRail && areInLine(a, s) && distance(a.at, s.at) < a.reach + s.reach)) turning.push({ a: a.id, b: b.id, at: [a.at, a.at], axis: a.axis, kind: 'slide' })
   }
   const stands = new Map(now.map((p) => [p.id, p]))
-  // The battery has no connectors at all. It stays in what is around it.
+  // The battery has no connectors at all, and a tire only one for its wheel. Each stays in what is around its middle: the battery
+  // in its brain, and a tire that is on no wheel on what it is stretched around.
   const middleOf = (p: PlacedPart) => add(p.position, rotate(p.rotation, times(add(...library.get(p.part)!.box), 0.5)))
   const joined = new Set([...joints.flatMap(({ male, female }) => [male[0], female[0]]), ...turning.flatMap(({ a, b }) => [a, b])])
-  for (const p of parts.filter((p) => (isHeld ? !joined.has(p.id) && !TEETH[p.part] : !library.get(p.part)!.connectors.length))) {
+  const fitsOnlyWheels = (p: PlacedPart) => library.get(p.part)!.connectors.every((c) => c.kind === 'tire' && c.size !== BALL && c.lean === undefined)
+  for (const p of parts.filter((p) => !joined.has(p.id) && (isHeld ? !TEETH[p.part] : fitsOnlyWheels(p)))) {
     const around = parts.find((q) => q !== p && isInside(middleOf(p), q, library))
     // shortcut: what has only slid a little in what it lies in is left behind too. Upgrade by taking along what lies in something now.
     if (around && distance(follow(p, around, stands.get(around.id)!).position, stands.get(p.id)!.position) < 0.3) weld(p.id, around.id)

@@ -6,6 +6,7 @@ import type { Part } from '../core/part.ts'
 import type { PlacedPart, Project, Step } from '../core/project.ts'
 import { findJoints, type Joint } from '../core/snap.ts'
 import { addedIn, builtBy } from '../core/steps.ts'
+import { stretchTires } from '../core/stretch.ts'
 import { add } from '../core/vec.ts'
 import { nameBox } from './name-box.ts'
 import type { Planner } from './planner.ts'
@@ -52,7 +53,7 @@ export function createStepsPanel(view: View, library: Map<string, Part>, picture
   /** The same with the cables between them. Split apart, cables would only be in the way. */
   function withCables(ids: Set<number>): PlacedPart[] {
     const placed = standing(ids)
-    return slider.valueAsNumber ? placed : [...placed, ...layCables(project?.cables, placed, project!.parts, library)]
+    return slider.valueAsNumber ? placed : [...stretchTires(placed, library), ...layCables(project?.cables, placed, project!.parts, library)]
   }
   const cableFits = () => fitCables(project?.cables, project?.parts ?? [], library)
   const idsNow = () => (chosen === null ? new Set(parts.keys()) : builtBy(steps, chosen))

@@ -5,6 +5,7 @@ import type { Part } from '../core/part.ts'
 import { alike, type Camera, type PlacedPart, type Project, type Step } from '../core/project.ts'
 import { findJoints } from '../core/snap.ts'
 import { addedIn, builtBy, type Plan } from '../core/steps.ts'
+import { stretchTires } from '../core/stretch.ts'
 import { add, length, type Vec3 } from '../core/vec.ts'
 import type { Planner } from './planner.ts'
 import { turned, type View } from './view.ts'
@@ -240,7 +241,7 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
     const answer = await plan(next)
     const steps = [...answer.plan.steps]
     const fits = fitCables(next.cables, next.parts, library)
-    const wired = (standing: PlacedPart[]) => [...standing, ...layCables(next.cables, standing, next.parts, library)]
+    const wired = (standing: PlacedPart[]) => [...stretchTires(standing, library), ...layCables(next.cables, standing, next.parts, library)]
     function stepAt(i: number) {
       const fresh = addedIn(steps, i)
       const standing = [...builtBy(steps, i)].map((id) => parts.get(id)!)

@@ -7,6 +7,7 @@ import type { Part, PartListing } from '../core/part.ts'
 import { bend, commit, EMPTY, nextId, parseProject, putParts, redo, removeParts, undo, type Bend, type Cable, type Camera, type History, type PlacedPart, type PortRef, type Pose, type Project, type Step } from '../core/project.ts'
 import { HALF_PITCH } from '../core/shape.ts'
 import { findJoints, follow, inWorld, joinedTo, pullOff, rowEnds } from '../core/snap.ts'
+import { stretchTires } from '../core/stretch.ts'
 import { add, compose, NO_TURN, times, turn, type Vec3 } from '../core/vec.ts'
 import basebot from '../demos/basebot.json?raw'
 import clawbotGen1 from '../demos/clawbot-gen1.json?raw'
@@ -127,7 +128,7 @@ function render() {
   } else if (wiring?.moving) cables.push(wiring.moving)
   const start = wiring?.from && freePorts([], null).find((s) => samePort(s, wiring!.from!))
   view.showPorts(pull ? pullTargets().map((o) => o.top) : spots.map((s) => s.at))
-  view.show([...parts, ...layCables(cables, parts, history.present.parts, library)], outlined, carry?.snappedAt ?? over?.at ?? start?.at ?? pull?.opening ?? null, [], new Set(turned.map((p) => p.id)))
+  view.show([...stretchTires(parts, library), ...layCables(cables, parts, history.present.parts, library)], outlined, carry?.snappedAt ?? over?.at ?? start?.at ?? pull?.opening ?? null, [], new Set(turned.map((p) => p.id)))
 
   const nothing = !selectedParts().length && !carry
   for (const id of ['copy', 'mirror']) button(id).disabled = !selectedParts().length || !!carry
@@ -690,7 +691,7 @@ function setMode(next: typeof mode) {
 
 function wholeRobot() {
   const { parts, cables } = history.present
-  return fall?.parts() ?? [...parts, ...layCables(cables, parts, parts, library)]
+  return fall?.parts() ?? [...stretchTires(parts, library), ...layCables(cables, parts, parts, library)]
 }
 
 const showAll = () => {

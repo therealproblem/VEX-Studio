@@ -3,6 +3,7 @@ import { startCords } from '../core/cords.ts'
 import type { Hold } from '../core/gravity.ts'
 import type { Part } from '../core/part.ts'
 import type { PlacedPart, Project } from '../core/project.ts'
+import { stretchTires } from '../core/stretch.ts'
 import { add, flatten, length, times, type Vec3 } from '../core/vec.ts'
 
 export type Fall = Awaited<ReturnType<typeof startFall>>
@@ -50,7 +51,7 @@ export async function startFall(
   onError: (error: unknown) => void,
 ) {
   const { startGravity } = await import('../core/gravity.ts') // far larger than the rest of the app, so it waits until it is used
-  const built = all.filter((p) => library.has(p.part))
+  const built = stretchTires(all.filter((p) => library.has(p.part)), library)
   const gravity = await startGravity(built, cables, library, built, tethersOf(cables, all, library))
   const cords = startCords(all, cables, library, gravity.bodyOf)
   function partsNow(): PlacedPart[] {
