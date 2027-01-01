@@ -4,6 +4,7 @@ import type { Part } from './part.ts'
 import type { Bend, Cable, PlacedPart, PortRef, Pose, Step } from './project.ts'
 import { CORD_RADIUS, hangRope, isRope, RING, ropeLength, type Anchor } from './ropes.ts'
 import { createRouter, goThrough, TIGHTEST, tightest, type Router, type Stop } from './route.ts'
+import { follow } from './snap.ts'
 import { addedIn, builtBy } from './steps.ts'
 import { add, angleBetween, anySide, cross, distance, flatten, inverse, least, length, NO_TURN, rotate, tidy, times, turn, unit, type Vec3 } from './vec.ts'
 
@@ -334,15 +335,32 @@ function routesIn(model: PlacedPart[], cables: Cable[], library: Map<string, Par
   return new Map(known.routes.map((r) => [r.ends, r]))
 }
 
+/** The way of a cable whose ends, and the parts it was pulled to, all moved as one from where they are in the model. Undefined if they didn't. */
+function movedRoute(cable: Cable, parts: Map<number, PlacedPart>, model: Map<number, PlacedPart>, routes: Map<string, Route>, library: Map<string, Part>): Vec3[] | undefined {
+  const ports = portsFor(cable, model, library)
+  const route = ports && routes.get(JSON.stringify(ports))?.route
+  if (!route) return
+  const held = [...cable.ends, ...(cable.bends ?? [])].map(({ part }) => [model.get(part), parts.get(part)])
+  const [from, to] = held[0]
+  const isAsOne = held.every(([was, is]) => {
+    if (!was || !is) return false
+    const moved = follow(was, from!, to!)
+    const spin = moved.rotation.reduce((sum, n, i) => sum + n * is.rotation[i], 0) // 1 or -1 if they are turned the same
+    return distance(moved.position, is.position) < 0.01 && Math.abs(spin) > 1 - 1e-6
+  })
+  return isAsOne ? route.map((at) => follow({ position: at, rotation: NO_TURN }, from!, to!).position) : undefined
+}
+
 /**
  * Cables ready to draw between these parts. Their shapes go in the library. Cables with an end missing are left out.
- * They go around the parts of the finished model, so that a cable looks the same in every step. A cable with an end
- * that isn't where it is in the model, because it is being carried, hangs loose until it is put down.
+ * They go around the parts of the finished model, so that a cable looks the same in every step, and keeps its way
+ * while all it is held by is carried. With only one end carried, it hangs loose until that is put down.
  */
 export function layCables(cables: Cable[] = [], parts: PlacedPart[], model: PlacedPart[], library: Map<string, Part>): PlacedPart[] {
   const loaded = cables.filter((c) => library.has(partOf(c)))
   if (!loaded.length) return []
   const byId = new Map(parts.map((p) => [p.id, p]))
+  const inModel = new Map(model.map((p) => [p.id, p]))
   const routes = routesIn(model, loaded, library)
   return loaded.flatMap((c) => {
     if (c.rope) {
@@ -352,7 +370,7 @@ export function layCables(cables: Cable[] = [], parts: PlacedPart[], model: Plac
     }
     const ports = portsFor(c, byId, library)
     if (!ports) return []
-    return [draw(c, ports, routes.get(JSON.stringify(ports))?.route ?? curveOf(ports), library).drawn]
+    return [draw(c, ports, routes.get(JSON.stringify(ports))?.route ?? movedRoute(c, byId, inModel, routes, library) ?? curveOf(ports), library).drawn]
   })
 }
 

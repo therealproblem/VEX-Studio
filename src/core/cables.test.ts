@@ -2,7 +2,8 @@ import { expect, test } from 'vitest'
 import { addLengths, asParts, bendAt, BRAIN, CABLE, cablesAddedIn, endAt, fitCables, grabAt, isCableShape, layCables, openingsIn, openPorts, waysOf } from './cables.ts'
 import type { Part } from './part.ts'
 import { EMPTY, nextId, parseProject, removeParts, type Cable, type PlacedPart, type Project, type Step } from './project.ts'
-import { distance, turn, type Vec3 } from './vec.ts'
+import { follow } from './snap.ts'
+import { distance, rotate, turn, type Vec3 } from './vec.ts'
 
 const MOTOR = '228-2560'
 const place = (id: number, part: string, position: Vec3, rotation: PlacedPart['rotation'] = [0, 0, 0, 1]): PlacedPart => ({ id, part, position, rotation })
@@ -55,6 +56,22 @@ test('a cable keeps its shape until something it is plugged into moves', () => {
   const after = keys(parts.map((p) => (p.id === 3 ? { ...p, position: [-150, 6.35, 40] } : p)))
   expect([after[0] === before[0], after[1] === before[1]]).toEqual([true, false])
   expect(keys(parts.slice(0, 2))).toEqual([before[0]])
+})
+
+test('a cable keeps its way while everything that holds it is carried, and hangs loose with one end', () => {
+  const shapes = library()
+  const pulled = { ...cable(4, 5, 2), bends: [bendAt([0, 120, 60], parts[0])] }
+  const corners = (list: PlacedPart[]) => shapes.get(layCables([pulled], list, parts, shapes)[0].part)!.positions
+  const still = corners(parts)
+  const to = { position: [50, 20, -30] as Vec3, rotation: turn([0, 1, 0], 1) }
+  const carried = corners(parts.map((p) => follow(p, parts[0], to)))
+  expect(carried).toHaveLength(still.length)
+  for (let i = 0; i < still.length; i += 3) {
+    const at = rotate(to.rotation, still.slice(i, i + 3) as Vec3).map((n, k) => n + to.position[k]) as Vec3
+    expect(distance(carried.slice(i, i + 3) as Vec3, at)).toBeLessThan(0.01)
+  }
+  const loose = corners(parts.map((p) => (p.id === 2 ? { ...p, position: [200, 90, 90] } : p)))
+  expect(loose).not.toHaveLength(still.length)
 })
 
 test('a cable goes from the brain to something else, and each port takes one', () => {
