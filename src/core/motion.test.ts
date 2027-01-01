@@ -81,11 +81,14 @@ describe('gears', () => {
     expect(small).toBeCloseTo(180, 1)
     expect(idler).toBeCloseTo(-180 / 3, 1)
     expect(large).toBeCloseTo(180 / 5, 1)
+    expect(motion.ways()).toEqual(new Map([[1, 1]]))
     // Again turns it around, and then stops it.
     motion.switchMotor(1)
     expect(run(motion, 60)[5]).toBeCloseTo(-180, 1)
+    expect(motion.ways()).toEqual(new Map([[1, -1]]))
     motion.switchMotor(1)
     expect(run(motion, 60)[5]).toBe(0)
+    expect(motion.ways()).toEqual(new Map([[1, 0]]))
     expect(motion.advance(1 / 60, null)).toBe(false)
   })
 

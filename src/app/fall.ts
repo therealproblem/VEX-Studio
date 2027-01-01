@@ -90,6 +90,7 @@ export async function startFall(
   return {
     parts: partsNow,
     motors: gravity.motors,
+    ways: gravity.ways,
     /** Takes hold of a part where it is touched, if a hand can hold it there. */
     take(id: number, at: Vec3): boolean {
       const spot = gravity.spotIn(id, at)

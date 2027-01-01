@@ -622,7 +622,15 @@ function travel(step: typeof undo) {
   setHistory(step(history))
 }
 
-const showMoving = (parts: PlacedPart[]) => view.show(parts, selected, null)
+/** Shows the robot as it moves, and on each motor whether it is on and which way it turns. */
+function showMoving(parts: PlacedPart[]) {
+  view.show(parts, selected, null)
+  const ways = fall?.ways()
+  view.showTurns(parts.flatMap((p) => {
+    const way = ways?.get(p.id)
+    return way === undefined ? [] : [{ ...inWorld(library.get(p.part)!.connectors.find((c) => c.kind === 'socket')!, p), way }]
+  }))
+}
 
 function giveUp(error: unknown) {
   console.error(error)
@@ -679,6 +687,7 @@ function setMode(next: typeof mode) {
   button('fit').disabled = mode === 'manual'
   view.showFloor(mode === 'build' || mode === 'simulation')
   paintView()
+  view.showTurns([])
   if (mode === 'steps') steps.open(history.present)
   if (mode === 'manual') manual.open(history.present)
   if (mode === 'build' || mode === 'simulation') {

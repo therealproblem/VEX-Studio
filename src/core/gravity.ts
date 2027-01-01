@@ -681,6 +681,7 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
 
   return {
     motors: works.motors,
+    ways: works.ways,
     clicks: works.clicks,
     switchMotor: works.switchMotor,
     /** Whether a motor runs but can't turn what it is on. */

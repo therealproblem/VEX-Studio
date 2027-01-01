@@ -167,7 +167,7 @@ export function findWorks(parts: PlacedPart[], cables: Cable[], library: Map<str
   /** Which way each hinge is turned by its motors, if it is. */
   const running = new Map<Hinge, number>()
   /** Whichever way the shaft is in, a motor first turns counterclockwise for who looks at the socket. */
-  function firstWay({ motors: [id], axis, between }: Hinge) {
+  function firstWay({ motors, axis, between }: Hinge, id = motors[0]) {
     const motor = parts.find((p) => p.id === id)!
     const { dir } = inWorld(library.get(motor.part)!.connectors.find((c) => c.kind === 'socket')!, motor)
     return dot(dir, axis) > 0 === (between[0] === bodyOf.get(id)) ? 1 : -1
@@ -179,6 +179,8 @@ export function findWorks(parts: PlacedPart[], cables: Cable[], library: Map<str
     closed: found.loops,
     /** One motor of each hinge that has any. */
     motors: hinges.flatMap((h) => h.motors.slice(0, 1)),
+    /** Which way each motor that has a hinge turns its shaft: 1 is counterclockwise for who looks at the socket, -1 clockwise, and 0 is off. */
+    ways: () => new Map(hinges.flatMap((h) => h.motors.map((id): [number, number] => [id, running.has(h) ? running.get(h)! * firstWay(h, id) : 0]))),
     /** Runs the hinge that a motor turns, turns it around, and then stops it. Returns whether it has one. */
     switchMotor(id: number): boolean {
       const hinge = hinges.find((h) => h.motors.includes(id))

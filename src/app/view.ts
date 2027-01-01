@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { isCableShape } from '../core/cables.ts'
 import type { Guide } from '../core/explode.ts'
@@ -178,21 +179,43 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
   dots.frustumCulled = false
   scene.add(dots)
 
-  function showPorts(spots: Vec3[]) {
-    if (dots.instanceMatrix.count < spots.length) {
-      dots.dispose()
-      dots.instanceMatrix = new THREE.InstancedBufferAttribute(new Float32Array(spots.length * 16), 16)
+  function putAt(mesh: THREE.InstancedMesh, places: THREE.Matrix4[]) {
+    if (mesh.instanceMatrix.count < places.length) {
+      mesh.dispose()
+      mesh.instanceMatrix = new THREE.InstancedBufferAttribute(new Float32Array(places.length * 16), 16)
     }
-    spots.forEach((at, i) => dots.setMatrixAt(i, new THREE.Matrix4().makeTranslation(...at)))
-    dots.count = spots.length
-    dots.instanceMatrix.needsUpdate = true
-    dots.computeBoundingSphere()
+    places.forEach((place, i) => mesh.setMatrixAt(i, place))
+    mesh.count = places.length
+    mesh.instanceMatrix.needsUpdate = true
+    mesh.computeBoundingSphere()
     redraw()
+  }
+  const showPorts = (spots: Vec3[]) => putAt(dots, spots.map((at) => new THREE.Matrix4().makeTranslation(...at)))
+
+  /** Around the sockets of motors: an arrow, counterclockwise around z, on those that run, and a ring on those that are off. */
+  const arrow = mergeGeometries([new THREE.TorusGeometry(17, 2, 8, 40, 1.5 * Math.PI).rotateZ(Math.PI / 2), new THREE.ConeGeometry(6, 13, 16).translate(17, 4, 0)])
+  const [arrows, rings] = [arrow, new THREE.TorusGeometry(17, 1.2, 8, 48)].map((geometry) => {
+    const mesh = new THREE.InstancedMesh<THREE.BufferGeometry, THREE.Material>(geometry, new THREE.Material(), 0)
+    mesh.frustumCulled = false
+    mesh.renderOrder = 1
+    scene.add(mesh)
+    return mesh
+  })
+
+  /** Shows which way motors turn, seen against `dir`: 1 is counterclockwise, -1 clockwise, and 0 is off. */
+  function showTurns(motors: { at: Vec3; dir: Vec3; way: number }[]) {
+    const placesOf = (list: typeof motors) =>
+      list.map(({ at, dir, way }) => {
+        const facing = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(...dir).multiplyScalar(way || 1))
+        return new THREE.Matrix4().compose(new THREE.Vector3(...at), facing, new THREE.Vector3(1, 1, 1))
+      })
+    putAt(arrows, placesOf(motors.filter((m) => m.way)))
+    putAt(rings, placesOf(motors.filter((m) => !m.way)))
   }
 
   const guides = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 24), drawnMaterial('#e0127c', true), 0)
   guides.geometry.setAttribute(MARK, new THREE.InstancedBufferAttribute(new Float32Array(0), 2))
-  for (const { geometry } of [dots, marker]) geometry.setAttribute(MARK, new THREE.InstancedBufferAttribute(new Float32Array(2), 2, false, 1e9)) // the same for all
+  for (const { geometry } of [dots, marker, arrows, rings]) geometry.setAttribute(MARK, new THREE.InstancedBufferAttribute(new Float32Array(2), 2, false, 1e9)) // the same for all
   scene.add(guides)
 
   function showGuides(list: Guide[], selected: Set<number>) {
@@ -721,11 +744,11 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     paintAround(isDark)
     outline.visible = !isDrawn(style) // the drawn styles outline new parts themselves
     floor.visible = hasFloor && !isDrawn(style) // they are drawn on a blank page
-    for (const [mesh, color] of [[marker, '#12a150'], [dots, '#1f5fbf']] as const) {
+    for (const [mesh, color] of [[marker, '#12a150'], [dots, '#1f5fbf'], [arrows, '#12a150'], [rings, '#d22630']] as const) {
       mesh.material.dispose()
       mesh.material = isDrawn(style) ? drawnMaterial(color, true) : new THREE.MeshBasicMaterial({ color, transparent: true }) // so the floor isn't drawn over them
     }
-    marker.material.depthTest = false
+    for (const mesh of [marker, arrows, rings]) mesh.material.depthTest = false
     renderer.setPixelRatio(sharpness())
     for (const [id, { layers, meshes }] of batches)
       meshes.forEach((mesh, i) => {
@@ -735,7 +758,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     redraw()
   }
 
-  return { show, showPorts, setStyle, spotsInView, keepInView, setSeeThrough, lookNow, isSeeThrough: () => isSeeThrough, blocking: () => blocking, setDark, pick, asDeepAs, meet, onLevel, onLine, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, moveBy, getStyle: () => style, picture, cameraFrom, partPicture, showFloor, controls }
+  return { show, showPorts, showTurns, setStyle, spotsInView, keepInView, setSeeThrough, lookNow, isSeeThrough: () => isSeeThrough, blocking: () => blocking, setDark, pick, asDeepAs, meet, onLevel, onLine, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, moveBy, getStyle: () => style, picture, cameraFrom, partPicture, showFloor, controls }
 }
 
 /** The side to look from after dragging this far, in heights of the picture. Turns as the 3D view does. */

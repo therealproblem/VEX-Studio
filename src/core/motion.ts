@@ -280,6 +280,7 @@ export function startMotion(parts: PlacedPart[], cables: Cable[], library: Map<s
       return body !== undefined && !chains.ids.has(id) && !staying(body).has(body)
     },
     motors: works.motors,
+    ways: works.ways,
     clicks: works.clicks,
 
     /** A spot on a part, as where it was at the start. */
