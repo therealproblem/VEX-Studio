@@ -483,6 +483,14 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
 
   const getCamera = (): Camera => ({ position: camera.position.toArray(), target: controls.target.toArray(), aspect: camera.aspect })
 
+  /** Takes the camera along by this much, without turning it. */
+  function moveBy(by: Vec3) {
+    const step = new THREE.Vector3(...by)
+    camera.position.add(step)
+    controls.target.add(step)
+    controls.update()
+  }
+
   function setCamera({ position, target, aspect }: Camera) {
     resize()
     controls.target.set(...target)
@@ -727,7 +735,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     redraw()
   }
 
-  return { show, showPorts, setStyle, spotsInView, keepInView, setSeeThrough, lookNow, isSeeThrough: () => isSeeThrough, blocking: () => blocking, setDark, pick, asDeepAs, meet, onLevel, onLine, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, getStyle: () => style, picture, cameraFrom, partPicture, showFloor, controls }
+  return { show, showPorts, setStyle, spotsInView, keepInView, setSeeThrough, lookNow, isSeeThrough: () => isSeeThrough, blocking: () => blocking, setDark, pick, asDeepAs, meet, onLevel, onLine, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, moveBy, getStyle: () => style, picture, cameraFrom, partPicture, showFloor, controls }
 }
 
 /** The side to look from after dragging this far, in heights of the picture. Turns as the 3D view does. */

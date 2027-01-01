@@ -7,16 +7,18 @@ import { createLoop, type Stance } from './fall.ts'
 
 export type Play = ReturnType<typeof startPlay>
 
-/** Lets a robot be moved by hand and by its motors, and shows it. The project itself never changes. */
+/** Lets a robot be moved by hand and by its motors, and shows it. It starts as it is built, unless it stands in another way. The project itself never changes. */
 export function startPlay(
   { parts: all, cables = [] }: Project,
   library: Map<string, Part>,
   show: (parts: PlacedPart[]) => void,
   onStuck: (isStuck: boolean) => void,
   onError: (error: unknown) => void,
+  stance?: Stance,
 ) {
-  const motion = startMotion(all.filter((p) => library.has(p.part)), cables, library)
-  const cords = startCords(all, cables, library, motion.bodyOf)
+  const motion = startMotion(all.filter((p) => library.has(p.part)), cables, library, stance?.parts)
+  stance?.clicks.forEach(motion.switchMotor)
+  const cords = startCords(all, cables, library, motion.bodyOf, stance?.parts, stance?.ways)
   function partsNow(): PlacedPart[] {
     const now = motion.parts()
     return [...now, ...cords.parts(now)]
@@ -36,6 +38,7 @@ export function startPlay(
     onStuck,
     onError,
   )
+  if (stance) loop.wake() // its motors may run, and its cables may be on their way
 
   return {
     stance: (): Stance => ({ parts: motion.parts(), ways: cords.ways(), clicks: motion.clicks() }),

@@ -14,7 +14,7 @@ import clawbot from '../demos/clawbot.json?raw'
 import driveBaseGen1 from '../demos/drive-base-gen1.json?raw'
 import { aimCarry, carriedParts, HIDDEN_SNAP_DISTANCE, SNAP_DISTANCE, startCarry, stretchCarry, turnCarry, windCarry, type Carry } from './carry.ts'
 import type { Style } from './drawing.ts'
-import { startFall, type Fall } from './fall.ts'
+import { startFall, type Fall, type Stance } from './fall.ts'
 import { createManual } from './manual.ts'
 import { nameBox } from './name-box.ts'
 import { createPlanner } from './planner.ts'
@@ -80,8 +80,8 @@ let copied: PlacedPart[] = []
 let fall: Fall | null = null
 /** The robot while it can be moved by hand and by its motors. */
 let play: Play | null = null
-/** The robot as Motion left it, if gravity goes on from there. */
-let left: Play | null = null
+/** How the robot stood, and all of it with its cables, when it was last moved the other way: with its weight or without. It goes on from there. */
+let left: { stance: Stance; parts: PlacedPart[] } | null = null
 let pointer = { x: 0, y: 0 }
 
 // ---- Drawing the current state
@@ -643,7 +643,7 @@ function giveUp(error: unknown) {
 function takeHold() {
   try {
     const tell = (isStuck: boolean) => say(() => (isStuck ? t("That can't move. What it is joined or geared to holds it in place.") : ''))
-    play = startPlay(history.present, library, showMoving, tell, giveUp)
+    play = startPlay(history.present, library, showMoving, tell, giveUp, left?.stance)
     if (!play.canMove()) say(() => t('Nothing can move here yet. Parts turn on a single pin, on a shaft or in a motor.'))
   } catch (error) {
     giveUp(error)
@@ -673,7 +673,7 @@ async function letGo() {
   const [model, start] = [history.present, left]
   try {
     const tell = (isStuck: boolean) => say(() => (isStuck ? t('A motor is stuck. What it turns is too heavy, or something is in its way.') : ''))
-    const next = await startFall(model, library, showMoving, tell, giveUp, start?.stance())
+    const next = await startFall(model, library, showMoving, view.moveBy, tell, giveUp, start?.stance)
     // Gravity may have been turned off meanwhile, and even on again.
     if (mode !== 'gravity' || fall || history.present !== model || left !== start) next.stop()
     else fall = next
@@ -691,9 +691,11 @@ function setMode(next: typeof mode) {
   if (mode === 'build') buildView = { ...view.getCamera(), spots: view.spotsInView() }
   if (mode === 'steps') steps.close()
   if (mode === 'manual') manual.close()
+  const robot = play ?? fall
+  // Gravity may not have started yet. Then the robot still stands as it was left before.
+  left = next === 'motion' || next === 'gravity' ? (robot ? { stance: robot.stance(), parts: robot.parts() } : left) : null
   fall?.stop()
   play?.stop()
-  left = next === 'gravity' ? play : null
   fall = play = null
   mode = next
   for (const e of document.querySelectorAll<HTMLElement>('[data-mode]')) e.hidden = !e.dataset.mode!.split(' ').includes(mode)
@@ -714,7 +716,7 @@ function setMode(next: typeof mode) {
 
 function wholeRobot() {
   const { parts, cables } = history.present
-  return (play ?? fall ?? left)?.parts() ?? [...parts, ...layCables(cables, parts, parts, library)]
+  return (play ?? fall)?.parts() ?? left?.parts ?? [...parts, ...layCables(cables, parts, parts, library)]
 }
 
 const showAll = () => {
@@ -1135,5 +1137,5 @@ if (import.meta.env.DEV) {
     const way = waysOf(history.present.cables, history.present.parts, library).get(id)!
     return view.project(way[Math.round(along * (way.length - 1))])
   }
-  Object.assign(window, { studio: { locate, locatePort, locateCable, library, project: () => history.present, joints: () => findJoints(history.present.parts, library), steps: steps.look, faded: () => [...view.blocking()], moving: wholeRobot } })
+  Object.assign(window, { studio: { locate, locatePort, locateCable, library, project: () => history.present, joints: () => findJoints(history.present.parts, library), steps: steps.look, faded: () => [...view.blocking()], moving: wholeRobot, onScreen: view.project } })
 }

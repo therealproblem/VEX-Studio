@@ -262,12 +262,15 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
   test('a robot drives as far as its wheels roll', async () => {
     const gravity = await startGravity(drivetrain, [], shapesOf(drivetrain))
     const [left, right] = gravity.motors
+    const from = gravity.middle()
     for (const id of [left, right, right]) gravity.switchMotor(id) // so that both sides go the same way
     for (let i = 0; i < 120; i++) gravity.advance(1 / 60)
     const [x, up, z] = add(gravity.parts()[0].position, drivetrain[0].position, -1)
     // One turn of a wheel in two seconds.
     expect(Math.hypot(x, z) / 200).toBeCloseTo(1, 1)
     expect(Math.abs(up)).toBeLessThan(1)
+    // Its middle, which the camera goes along with, has gone as far. It turns a little on the way, so not quite the same.
+    expect(distance(add(gravity.middle(), from, -1), [x, up, z])).toBeLessThan(3)
   })
 
   // One has a belt around two hubs on each side, the other links around two sprockets.
@@ -392,6 +395,39 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     expect(gravity.advance(1 / 60)).toBe(false)
   })
 
+  // Two tires only sit in its claw, and fall out. Motion took them along with the claw as it is built, which put them back into it.
+  test('Motion goes on from where weight left a robot, with its motor on, and leaves what fell out of it on the floor', async () => {
+    const [BRAIN, CLAW, SHOULDER, TIRES] = [96, 253, 114, [271, 291]]
+    const parts = read('clawbot-gen1', 'src/demos')
+    const gravity = await startGravity(parts, [], shapesOf(parts))
+    const find = (now: PlacedPart[], id: number) => now.find((p) => p.id === id)!
+    const gone = (id: number, from: PlacedPart[], to: PlacedPart[]) => add(find(to, id).position, find(from, id).position, -1)
+    wait(gravity, 1.5)
+    gravity.switchMotor(SHOULDER)
+    const left = wait(gravity, 0.5)
+    const lifted = gone(CLAW, parts, left)
+    expect(lifted[1]).toBeGreaterThan(20)
+    for (const id of TIRES) expect(find(left, id).position[1]).toBeLessThan(5)
+    // The camera goes by the robot, not by a tire that fell off it.
+    expect(gravity.middle()[1]).toBeGreaterThan(50)
+
+    const motion = startMotion(parts, [], shapesOf(parts), left)
+    for (const p of motion.parts()) expect(distance(p.position, find(left, p.id).position), `part ${p.id}`).toBeLessThan(0.1)
+    expect([CLAW, ...TIRES].map(motion.canMove)).toEqual([true, false, false])
+    for (const id of gravity.clicks()) motion.switchMotor(id)
+    for (let i = 0; i < 30; i++) motion.advance(1 / 60, null)
+    const on = motion.parts()
+    expect(dot(gone(CLAW, left, on), lifted)).toBeGreaterThan(20 * 20)
+    expect(motion.isStalled()).toBe(false)
+
+    // A hand takes the arm from there, once its motor is off.
+    for (const id of [SHOULDER, SHOULDER]) motion.switchMotor(id)
+    const [from, at] = [find(on, CLAW).position, motion.spotIn(CLAW, find(on, CLAW).position)]
+    for (let i = 1; i <= 30; i++) motion.advance(1 / 60, { id: CLAW, at, to: add(from, [0, -40, 0], i / 30) })
+    expect(gone(CLAW, on, motion.parts())[1]).toBeLessThan(-20)
+    for (const id of [BRAIN, ...TIRES]) expect(distance(find(motion.parts(), id).position, find(left, id).position), `part ${id}`).toBeLessThan(0.01)
+  })
+
   test('gears turn a wheel 25 times as fast as their motor', async () => {
     const spot = (i: number, z: number): Vec3 => [-44.45 + 38.1 * i, 82.45, z]
     const [SLOW, FAST] = [12, 21]
@@ -429,6 +465,17 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     }
   })
 
+  // Points of its outline that lie in a line came out a hair beside it at this tilt, and the engine found no solid around them.
+  test('a robot that lies tilted starts, and comes to rest on the floor', async () => {
+    const parts = read('clawbot-gen1', 'src/demos')
+    const library = shapesOf(parts)
+    const over = turn([0, 0, -1], (40 * Math.PI) / 180)
+    const { at, turned, isStill } = await letFall(parts, 8, parts.map((p): PlacedPart => ({ ...p, position: rotate(over, p.position), rotation: compose(over, p.rotation) })))
+    expect(isStill).toBe(true)
+    const lowest = Math.min(...parts.map((p) => spanAlong({ ...p, position: at(p.id), rotation: turned(p.id) }, library.get(p.part)!, [0, 1, 0])[0]))
+    expect(Math.abs(lowest)).toBeLessThan(1)
+  })
+
   test('what is too light to matter goes along with what it is on, but not what a belt turns', () => {
     const [SHAFT, PULLEY] = [7, 8]
     const parts = [...stand, lay(SHAFT, '117', [6.35, 82.45, 3.175]), lay(PULLEY, '163', [6.35, 82.45, 6.35])]
@@ -438,5 +485,6 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
 
   test('nothing to drop is fine', async () => {
     expect((await letFall([])).isStill).toBe(true)
+    expect((await startGravity([], [], new Map())).middle()).toEqual([0, 0, 0])
   })
 })

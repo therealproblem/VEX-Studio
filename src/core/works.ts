@@ -4,7 +4,7 @@ import { findMeshes, meet, placeTeeth, TEETH, type Mesh, type Teeth } from './ge
 import type { Part } from './part.ts'
 import type { Cable, PlacedPart, Pose } from './project.ts'
 import { findJoints, follow, inWorld } from './snap.ts'
-import { add, angleBetween, anySide, compose, cross, distance, dot, flatten, least, length, rotate, turn, turnBetween, unit, type Vec3 } from './vec.ts'
+import { add, angleBetween, anySide, compose, cross, distance, dot, flatten, least, length, NO_TURN, rotate, turn, turnBetween, unit, type Vec3 } from './vec.ts'
 
 /** How fast motors turn, in radians per second: half a turn, slow enough to follow the gears by eye. */
 export const SPEED = Math.PI
@@ -76,11 +76,23 @@ function findLoops(parts: PlacedPart[], cables: Cable[], library: Map<string, Pa
 
 const isAlong = (a: Vec3, b: Vec3) => Math.abs(dot(a, b)) > 0.999
 
-/** The bodies of a robot, all hinges between them, and what turns together. Something `isHeld` as for `findBodies`. */
-export function findWorks(parts: PlacedPart[], cables: Cable[], library: Map<string, Part>, isHeld: boolean) {
-  const found = findBodies(parts, library, isHeld, new Set(cables.flatMap(({ ends, rope }) => (isBelt(rope) ? ends.map((e) => e.part) : []))))
+/**
+ * The bodies of a robot, all hinges between them, and what turns together. Something `isHeld` as for `findBodies`. The parts are
+ * where they are built, and `now` tells where they are: gears turn on nothing and turn each other only where they still are in place.
+ * shortcut: so loose gears that weight has moved only lie there. Upgrade by finding anew what they turn on and with, where they lie.
+ */
+export function findWorks(parts: PlacedPart[], cables: Cable[], library: Map<string, Part>, isHeld: boolean, now = parts) {
+  const found = findBodies(parts, library, isHeld, new Set(cables.flatMap(({ ends, rope }) => (isBelt(rope) ? ends.map((e) => e.part) : []))), now)
   const { bodies } = found
   const bodyOf = new Map(bodies.flatMap((body, i) => body.map((p): [number, number] => [p.id, i])))
+  const [builtAt, stands] = [parts, now].map((list) => new Map(list.map((p) => [p.id, p])))
+  /** Teeth where their part is now. */
+  const teethNow = (teeth: Teeth, id: number) => placeTeeth(teeth, follow({ position: [0, 0, 0], rotation: NO_TURN }, builtAt.get(id)!, stands.get(id)!))
+  /** How far the teeth of two are from touching, whichever way they pass each other. */
+  const gapOf = (mesh: Mesh) => {
+    const { spots: [a, b], along } = meet(mesh)
+    return length(flatten(add(b, a, -1), along))
+  }
   const all = findLoops(parts, cables, library, found, bodyOf)
   const [joined, chained] = [false, true].map((is) => found.hinges.filter(({ between: [a], kind }) => (kind === 'link' && found.loops.has(a)) === is))
 
@@ -93,13 +105,17 @@ export function findWorks(parts: PlacedPart[], cables: Cable[], library: Map<str
   const alone = bodies.flatMap((body, i): Hinge[] => {
     const geared = body.find((p) => TEETH[p.part] || onLoop.has(p.id))
     if (!geared || used.has(i)) return []
-    const { kind, at, axis } = onLoop.get(geared.id) ?? placeTeeth(TEETH[geared.part][0], geared)
+    const teeth = onLoop.get(geared.id) ?? placeTeeth(TEETH[geared.part][0], geared)
+    const { kind, at, axis } = teeth
     const isOnLine = (p: PlacedPart) =>
       library.get(p.part)!.connectors.map((c) => inWorld(c, p)).some((c) => isAlong(c.dir, axis) && length(flatten(add(c.at, at, -1), axis)) < 0.3)
     if (!body.every((p) => p === geared || isOnLine(p))) return []
     // One that sits in a part, like a bevel gear in a differential, turns there and goes along with it.
     const around = parts.find((p) => used.has(bodyOf.get(p.id)!) && isInside(at, p, library) && !findMeshes([p, geared]).length)
-    if (!around && !isHeld) return []
+    // A rack may have slid along its line.
+    const line = teethNow(teeth, geared.id)
+    const hasLeft = length(kind === 'rack' ? flatten(add(line.at, at, -1), axis) : add(line.at, at, -1)) > 0.3 || dot(line.axis, axis) < 0.999
+    if (!around && (!isHeld || hasLeft)) return []
     return [{ between: [around ? bodyOf.get(around.id)! : GROUND, i], at: [at, at], axis, kind: kind === 'rack' ? 'slide' : 'shaft', stops: null, motors: [] }]
   })
 
@@ -118,7 +134,9 @@ export function findWorks(parts: PlacedPart[], cables: Cable[], library: Map<str
   const hinges = [...joined, ...alone, ...loose]
 
   const drives = [
-    ...findMeshes(parts).map((mesh) => ({ ...mesh, rest: 0 })),
+    ...findMeshes(parts)
+      .filter((mesh) => Math.abs(gapOf(mesh) - gapOf({ ...mesh, teeth: mesh.teeth.map((t, i) => teethNow(t, mesh.between[i])) as Mesh['teeth'] })) < 0.3)
+      .map((mesh) => ({ ...mesh, rest: 0 })),
     ...loops.flatMap(({ wheels: [first, ...others], links }) =>
       others.map((other) => {
         // All that is in a belt turns the same way, whichever way it was put on. Chain can also pass on the other side.

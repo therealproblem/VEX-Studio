@@ -48,9 +48,10 @@ export type Motion = ReturnType<typeof startMotion>
 /**
  * Lets the parts of a robot move against each other the way the real ones do: around their hinges, and with every gear,
  * chain and belt turning what it is on. What is pulled moves, and the heaviest other body of its piece stays where it is.
+ * It goes by the robot as it is built, and starts with its parts where they are `now`.
  */
-export function startMotion(parts: PlacedPart[], cables: Cable[], library: Map<string, Part>) {
-  const works = findWorks(parts, cables, library, true)
+export function startMotion(parts: PlacedPart[], cables: Cable[], library: Map<string, Part>, now = parts) {
+  const works = findWorks(parts, cables, library, true, now)
   const { bodies, bodyOf, hinges, drives, leadOf, running } = works
 
   const grams = new Map([...new Set(parts.map((p) => p.part))].map((id) => [id, Math.max(0.1, massOf(library.get(id)!))]))
@@ -255,6 +256,8 @@ export function startMotion(parts: PlacedPart[], cables: Cable[], library: Map<s
     }
   }
 
+  const stands = new Map(now.map((p) => [p.id, p]))
+  if (now !== parts) poses = poses.map((pose, i) => (bodies[i] ? follow(pose, bodies[i][0], stands.get(bodies[i][0].id)!) : pose))
   // Gears are placed a quarter turn at a time, so their teeth may cut into each other. They turn until these fit, as far as they can.
   settle(toothed.flatMap((m) => m.between), () => toothed.flatMap((m) => m.rows()).map((r) => scale(r, SOFT)))
   for (const { mesh } of toothed) mesh.rest = meetNow(mesh).off
@@ -262,7 +265,7 @@ export function startMotion(parts: PlacedPart[], cables: Cable[], library: Map<s
   last = poses
 
   const chains = runChains(parts, works, teethNow)
-  chains.move()
+  chains.take(stands)
 
   /** The goal that a spot of a body gets somewhere. */
   const pull = (body: number, start: Vec3, to: Vec3) => XYZ.map((k) => row(SOFT * dot(add(place(body, start), to, -1), k), push(body, place(body, start), times(k, SOFT))))

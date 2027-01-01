@@ -66,14 +66,26 @@ interface Solid extends Pose {
 
 const pointsIn = (list: ArrayLike<number>) => Array.from({ length: list.length / 3 }, (_, i): Vec3 => [list[i * 3], list[i * 3 + 1], list[i * 3 + 2]])
 
-/** The smallest solid without hollows around these points. */
-function wrap(points: Vec3[], world: World): { corners: Vec3[]; volume: number } {
+/** A turn by a little, around no line that parts lie along. */
+const ASKEW = turn(unit([1, 2, 3]), 0.1)
+
+/**
+ * The smallest solid without hollows around these points. Once in a few hundred times the engine finds none, when points that
+ * lie in a line come out a hair beside it. It then tries again with all of them turned a little, which leaves them other hairs.
+ */
+function wrap(points: Vec3[], world: World, tries = 3): { corners: Vec3[]; volume: number } {
   const wrapped = points.length > 3 && RAPIER.ColliderDesc.convexHull(new Float32Array(points.flat()))
   if (!wrapped) return { corners: [], volume: 0 }
-  const probe = world.createCollider(wrapped)
-  const found = { corners: pointsIn(probe.vertices()), volume: probe.volume() }
-  world.removeCollider(probe, false)
-  return found
+  try {
+    const probe = world.createCollider(wrapped)
+    const found = { corners: pointsIn(probe.vertices()), volume: probe.volume() }
+    world.removeCollider(probe, false)
+    return found
+  } catch (error) {
+    if (!tries) throw error
+    const { corners, volume } = wrap(points.map((p) => rotate(ASKEW, p)), world, tries - 1)
+    return { corners: corners.map((p) => rotate(inverse(ASKEW), p)), volume }
+  }
 }
 
 /** Leaves out points closer than this to others, and keeps the outermost. Thin parts keep both their sides. */
@@ -407,6 +419,8 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
 
   /** The weight of a whole robot, or of a part that lies loose, by any of its bodies. */
   const togetherWith = (body: number) => grams.reduce((sum, own, i) => (works.leadOf(i) === works.leadOf(body) ? sum + own : sum), 0)
+  /** The heaviest body of the heaviest robot, if there is anything at all. */
+  const lead = [...roots].reduce<number | undefined>((most, root) => (most === undefined || togetherWith(root) > togetherWith(most) ? root : most), undefined)
   /**
    * Cables and ropes keep their ends together, with a stop along the line between them.
    * shortcut: that goes straight through whatever is in between. Upgrade once ropes go over pulleys.
@@ -524,6 +538,7 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
 
   return {
     motors: works.motors,
+    clicks: works.clicks,
     switchMotor: works.switchMotor,
     /** Whether a motor runs but can't turn what it is on. */
     isStalled: () => motors.some((m) => m.stuck > 0.3),
@@ -560,6 +575,11 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
     },
     /** Which body each part is in. What is in one moves as one. */
     bodyOf,
+    /**
+     * Where the robot is, for a camera to go along with: the middle of its heaviest body.
+     * shortcut: of several robots, that is the heaviest only. Upgrade by taking the one whose motors run.
+     */
+    middle: (): Vec3 => (lead === undefined ? [0, 0, 0] : poseOf(held[lead]).position),
     /** Frees the memory. Nothing else works after this. */
     stop: () => world.free(),
   }

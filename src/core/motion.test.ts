@@ -35,14 +35,14 @@ const shapes: Record<string, Connector[]> = {
   [IDLER]: [end('hole', [0, 0, 0]), end('hole', [100, 0, 0])], // it has 36 teeth, and here an arm
   ...Object.fromEntries([...gears, SMALL, LARGE].map((id) => [id, [end('socket', [0, 0, 0])]])),
 }
-/** The base comes first and is the only part that weighs anything, so it stays unless it is pulled. Without one, the first part does. */
-function start(base: Connector[], parts: [string, Vec3, Quat?][], cables: Cable[] = []) {
+/** The base comes first and is the only part that weighs anything, so it stays unless it is pulled. Without one, the first part does. `now` tells where the parts are, if not as built. */
+function start(base: Connector[], parts: [string, Vec3, Quat?][], cables: Cable[] = [], now = (built: PlacedPart[]) => built) {
   const all = [...(base.length ? [[BASE, [0, 0, 0]] as [string, Vec3]] : []), ...parts]
   const shape = (id: string): Part => ({
     id, name: id, connectors: id === BASE ? base : (shapes[id] ?? []), box: [[0, 0, 0], [0, 0, 0]], normals: [], colors: [], ...(id === BASE ? { positions: [100, 0, 0, 0, 100, 0, 0, 0, 100], indices: [0, 1, 2] } : { positions: [], indices: [] }),
   })
   const placed = all.map(([part, position, rotation = NO_TURN], i): PlacedPart => ({ id: i + 1, part, position, rotation }))
-  return startMotion(placed, cables, new Map(all.map(([part]) => [part, shape(part)])))
+  return startMotion(placed, cables, new Map(all.map(([part]) => [part, shape(part)])), now(placed))
 }
 /** Gears on shafts in a base. The motor turns the first. */
 function train(...row: [string, Vec3][]) {
@@ -101,6 +101,15 @@ describe('gears', () => {
     const [, large, small] = run(motion, 72, around(motion, 1, [0, 0, 0], [0, 10, 0], 5))
     expect([large, small].map(Math.round)).toEqual([360, -720])
     expect(distance(motion.parts()[1].position, [19.05, 0, 0])).toBeLessThan(1e-6)
+  })
+
+  test('that have fallen from their place only lie there, and the others turn without them', () => {
+    const fallen: Vec3 = [-19.05, -40, 5]
+    const motion = start([], [[G24, [0, 0, 0]], [G12, [19.05, 0, 0]], [G12, [-19.05, 0, 0]]], [], (built) => built.map((p) => (p.id === 3 ? { ...p, position: fallen } : p)))
+    expect([1, 2, 3].map(motion.canMove)).toEqual([true, true, false])
+    const [, large, small, loose] = run(motion, 72, around(motion, 1, [0, 0, 0], [0, 10, 0], 5))
+    expect([large, small, loose].map(Math.round)).toEqual([360, -720, 0])
+    expect(motion.parts()[2].position).toEqual(fallen)
   })
 
   test('turn until their teeth fit before anything moves', () => {

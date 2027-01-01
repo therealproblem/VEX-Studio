@@ -2,7 +2,7 @@ import { TEETH } from './gears.ts'
 import type { Part } from './part.ts'
 import type { PlacedPart } from './project.ts'
 import { HALF_PITCH } from './shape.ts'
-import { findJoints, inWorld } from './snap.ts'
+import { findJoints, follow, inWorld } from './snap.ts'
 import { add, cross, distance, dot, flatten, inverse, length, rotate, times, type Vec3 } from './vec.ts'
 
 /** Turns the shaft in its socket. Every other socket turns with its shaft. */
@@ -95,10 +95,11 @@ export function createGroups(ids: number[]) {
 
 /**
  * Sorts parts into bodies that move as one, and finds the hinges between them. While a robot is `isHeld` in the hand instead of
- * left to its weight, what isn't joined to anything goes along with what it is in. Otherwise what is light goes along with what
- * it is on, but never what turns others: gears, wheels and what is `belted`.
+ * left to its weight, what isn't joined to anything goes along with what it is in, unless its weight has taken it from its place
+ * there: the parts are where they are built, and `now` tells where they are. Otherwise what is light goes along with what it is
+ * on, but never what turns others: gears, wheels and what is `belted`.
  */
-export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHeld = false, belted = new Set<number>()): Bodies {
+export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHeld = false, belted = new Set<number>(), now = parts): Bodies {
   const byId = new Map(parts.map((p) => [p.id, p]))
   const connectorsOf = (id: number) => library.get(byId.get(id)!.part)!.connectors
   const joints = findJoints(parts, library)
@@ -152,12 +153,14 @@ export function findBodies(parts: PlacedPart[], library: Map<string, Part>, isHe
   for (const a of slides.filter((s) => !s.isRail)) {
     for (const b of slides.filter((s) => s.isRail && areInLine(a, s) && distance(a.at, s.at) < a.reach + s.reach)) turning.push({ a: a.id, b: b.id, at: [a.at, a.at], axis: a.axis, kind: 'slide' })
   }
+  const stands = new Map(now.map((p) => [p.id, p]))
   // The battery has no connectors at all. It stays in what is around it.
   const middleOf = (p: PlacedPart) => add(p.position, rotate(p.rotation, times(add(...library.get(p.part)!.box), 0.5)))
   const joined = new Set([...joints.flatMap(({ male, female }) => [male[0], female[0]]), ...turning.flatMap(({ a, b }) => [a, b])])
   for (const p of parts.filter((p) => (isHeld ? !joined.has(p.id) && !TEETH[p.part] : !library.get(p.part)!.connectors.length))) {
     const around = parts.find((q) => q !== p && isInside(middleOf(p), q, library))
-    if (around) weld(p.id, around.id)
+    // shortcut: what has only slid a little in what it lies in is left behind too. Upgrade by taking along what lies in something now.
+    if (around && distance(follow(p, around, stands.get(around.id)!).position, stands.get(p.id)!.position) < 0.3) weld(p.id, around.id)
   }
   turning.push(...closeChains(parts, library, new Set(joints.flatMap((j) => [j.male.join(), j.female.join()]))))
 

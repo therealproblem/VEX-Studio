@@ -12,6 +12,7 @@ declare const studio: {
   joints(): Joint[]
   faded(): number[]
   moving(): PlacedPart[]
+  onScreen(at: Vec3): { x: number; y: number }
 }
 
 /** Works the app with the mouse and keyboard only. The page is asked where things are, never told to change them. */
@@ -35,6 +36,8 @@ export class Studio {
   faded = () => this.page.evaluate(() => studio.faded().sort((a, b) => a - b))
   /** Where everything is now, also while Motion or Gravity is on. */
   moving = () => this.page.evaluate(() => studio.moving())
+  /** Where a part is in the view now, also while Motion or Gravity moves it. */
+  spotOf = (id: number) => this.page.evaluate((id) => studio.onScreen(studio.moving().find((p) => p.id === id)!.position), id)
   /** All points of a part's shape, three numbers each. */
   shapeOf = (part: string) => this.page.evaluate((part) => [...studio.library.get(part)!.positions], part)
   /** How far the outside of a cable is now from the middle of each Cable Anchor it goes through. */

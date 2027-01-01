@@ -24,6 +24,12 @@ async function settled(studio: Studio, from: PlacedPart[]) {
   return last
 }
 
+/** Where a spot of the robot as built is in the view, from its middle and for its height. Only the camera changes that. */
+async function aim(studio: Studio): Promise<Vec3> {
+  const [{ x, y }, box] = [await studio.between(1, [-6.35, 6.35, 0], [6.35, 6.35, 0]), (await studio.page.locator('#view').boundingBox())!]
+  return [(x - box.x - box.width / 2) / box.height, (y - box.y - box.height / 2) / box.height, 0]
+}
+
 test('gravity lets the robot fall, and building goes on where it was', async ({ page }, info) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -48,7 +54,7 @@ test('gravity lets the robot fall, and building goes on where it was', async ({ 
   /** The middle of the view, where no tooltips come. */
   const view = () => page.screenshot({ clip: { x: 400, y: 150, width: 800, height: 550 } })
   const built = await view()
-  const project = await studio.project()
+  const [project, aimed] = [await studio.project(), await aim(studio)]
   expect(engine).toEqual([])
 
   const gravity = page.getByRole('button', { name: 'Gravity', exact: true })
@@ -67,6 +73,8 @@ test('gravity lets the robot fall, and building goes on where it was', async ({ 
   }
   await expect.poll(isStill, { timeout: 15_000 }).toBe(true)
   await page.screenshot({ path: info.outputPath('fallen.png') })
+  // The camera has not gone down with it.
+  expect(distance(await aim(studio), aimed)).toBeLessThan(0.002)
 
   // Nothing can be edited meanwhile, and nothing has changed afterwards.
   await studio.press('ControlOrMeta+a', 'Delete', 'Escape')
@@ -110,13 +118,8 @@ test('gravity goes on from how Motion left the robot, in the same view', async (
   await page.locator('#file').setInputFiles('src/demos/clawbot.json')
   await expect(page.locator('#message')).toContainText('Opened')
   const { cables, ...project } = await studio.project()
-  /** Where a spot of the robot as built is in the view, from its middle and for its height. Only the camera changes that. */
-  const aim = async (): Promise<Vec3> => {
-    const [{ x, y }, box] = [await studio.between(1, [-6.35, 6.35, 0], [6.35, 6.35, 0]), (await page.locator('#view').boundingBox())!]
-    return [(x - box.x - box.width / 2) / box.height, (y - box.y - box.height / 2) / box.height, 0]
-  }
   // The arm by one of its beams, so that it reaches further out.
-  const [built, view] = [await studio.moving(), await aim()]
+  const [built, view] = [await studio.moving(), await aim(studio)]
   await studio.press('m')
   const beam = await studio.between(63, [-6.35, 0, 0], [6.35, 0, 0])
   await page.mouse.move(beam.x, beam.y)
@@ -125,7 +128,7 @@ test('gravity goes on from how Motion left the robot, in the same view', async (
   await expect.poll(async () => strayed(built, await studio.moving())).toBeGreaterThan(60)
   await page.mouse.up()
   await studio.orbit(120, 30)
-  const [left, turned] = [await settled(studio, built), await aim()]
+  const [left, turned] = [await settled(studio, built), await aim(studio)]
   expect(distance(turned, view)).toBeGreaterThan(0.02)
 
   // It stays like that while the engine loads, and the motor still holds the arm once there is weight on it.
@@ -136,7 +139,7 @@ test('gravity goes on from how Motion left the robot, in the same view', async (
   const fallen = await settled(studio, left)
   await page.screenshot({ path: info.outputPath('arm-out.png') })
   expect(strayed(left, fallen)).toBeLessThan(1)
-  expect(distance(await aim(), turned)).toBeLessThan(0.002)
+  expect(distance(await aim(studio), turned)).toBeLessThan(0.002)
   // The cable to the claw hangs loose, but not out of its Cable Anchors. The others are too short to move.
   for (const c of cables!.filter((c) => !c.rope))
     if (c.bends) expect(Math.max(...(await studio.anchorGaps(c)))).toBeLessThan(5)
@@ -145,10 +148,104 @@ test('gravity goes on from how Motion left the robot, in the same view', async (
   // Building goes on where it was, and gravity then starts from there.
   await studio.press('Escape')
   expect(await studio.moving()).toEqual(built)
-  expect(distance(await aim(), view)).toBeLessThan(0.002)
+  expect(distance(await aim(studio), view)).toBeLessThan(0.002)
   expect(await studio.project()).toEqual({ ...project, cables })
   await studio.press('g')
   expect(strayed(built, await settled(studio, built))).toBeLessThan(1)
+  expect(errors).toEqual([])
+})
+
+test('Motion goes on from how gravity left the robot, in the same view', async ({ page }, info) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  const studio = new Studio(page)
+  await studio.open()
+  await page.locator('#file').setInputFiles('src/demos/clawbot-gen1.json')
+  await expect(page.locator('#message')).toContainText('Opened')
+  // The motor of the claw is at the end of the arm, and two tires only sit in the claw.
+  const [BRAIN, CLAW_MOTOR, TIRES] = [96, 253, [271, 291]]
+  const [built, view] = [await studio.moving(), await aim(studio)]
+  const soFar = async (id: number, from: PlacedPart[]) => strayedBy(id, from, await studio.moving())
+
+  // The tires fall out.
+  await studio.press('g')
+  const fallen = await settled(studio, built)
+  for (const id of TIRES) expect(strayedBy(id, built, fallen)).toBeGreaterThan(20)
+  await studio.orbit(120, 30)
+  const turned = await aim(studio)
+  expect(distance(turned, view)).toBeGreaterThan(0.02)
+
+  // Without its weight the robot stays as it stands, tires and all.
+  await studio.press('m')
+  await expect(page.getByRole('button', { name: 'Motion', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('#hint')).toContainText('Drag a part')
+  const held = await studio.moving()
+  await page.screenshot({ path: info.outputPath('weight-off.png') })
+  expect(strayed(fallen, held)).toBeLessThan(1)
+  expect(distance(await aim(studio), turned)).toBeLessThan(0.002)
+
+  // The motor of the arm takes it on from there. It still runs with the weight back on, and without it once more.
+  await studio.press('ArrowRight', 'ArrowRight', 'ArrowRight', 'Enter')
+  await expect.poll(() => soFar(CLAW_MOTOR, held)).toBeGreaterThan(20)
+  await studio.press('g')
+  const heavy = await studio.moving()
+  await expect.poll(() => soFar(CLAW_MOTOR, heavy)).toBeGreaterThan(5)
+  await studio.press('m')
+  const light = await studio.moving()
+  await expect.poll(() => soFar(CLAW_MOTOR, light)).toBeGreaterThan(20)
+  for (const id of [BRAIN, ...TIRES]) expect(await soFar(id, fallen)).toBeLessThan(1)
+  expect(distance(await aim(studio), turned)).toBeLessThan(0.002)
+
+  // Building goes on where it was.
+  await studio.press('Escape')
+  expect(await studio.moving()).toEqual(built)
+  expect(distance(await aim(studio), view)).toBeLessThan(0.002)
+  expect(errors).toEqual([])
+})
+
+test('the camera goes along with a robot that drives, but not with one that a hand carries', async ({ page }, info) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  const studio = new Studio(page)
+  await studio.open()
+  await page.locator('#file').setInputFiles('src/demos/clawbot.json')
+  await expect(page.locator('#message')).toContainText('Opened')
+  const [BASE, BRAIN] = [1, 134]
+  const [built, view] = [await studio.moving(), await aim(studio)]
+  await studio.press('g')
+  const start = await settled(studio, built)
+  /** How far a part has gone over the floor. */
+  const gone = async (id: number, from: PlacedPart[]) => {
+    const [a, b] = [from, await studio.moving()].map((list) => list.find((p) => p.id === id)!.position)
+    return Math.hypot(b[0] - a[0], b[2] - a[2])
+  }
+
+  // A hand takes the robot by its brain and puts it down further to the right. The camera stays, also once it is let go.
+  const brain = await studio.between(BRAIN, [-6.35, -6.2, -34.93], [6.35, -6.2, 34.93])
+  await page.mouse.move(brain.x, brain.y)
+  await page.mouse.down()
+  await page.mouse.move(brain.x + 200, brain.y - 40, { steps: 20 })
+  await expect.poll(() => gone(BASE, start)).toBeGreaterThan(100)
+  expect(distance(await aim(studio), view)).toBeLessThan(0.002)
+  await page.mouse.up()
+  const down = await settled(studio, start)
+  expect(distance(await aim(studio), view)).toBeLessThan(0.002)
+
+  // Both sides drive the same way. The robot goes on and on, and stays where it was in the view but for a little ahead.
+  const before = await studio.spotOf(BASE)
+  await studio.press('ArrowRight', 'Enter', 'ArrowRight', 'ArrowRight', 'Enter', 'Enter')
+  await expect.poll(() => gone(BASE, down), { timeout: 20_000 }).toBeGreaterThan(600)
+  const after = await studio.spotOf(BASE)
+  await page.screenshot({ path: info.outputPath('followed.png') })
+  const ahead = Math.hypot(after.x - before.x, after.y - before.y)
+  expect(ahead).toBeGreaterThan(20)
+  expect(ahead).toBeLessThan(110)
+  expect(distance(await aim(studio), view)).toBeGreaterThan(0.3)
+
+  // Building goes on where it was.
+  await studio.press('Escape')
+  expect(await studio.moving()).toEqual(built)
+  expect(distance(await aim(studio), view)).toBeLessThan(0.002)
   expect(errors).toEqual([])
 })
 

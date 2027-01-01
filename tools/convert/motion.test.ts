@@ -104,6 +104,27 @@ describe.skipIf(!existsSync(folder))('motion', () => {
     }
   })
 
+  // Its sprockets can't tell how often they have gone around, so the links tell where the chain is.
+  test('chain goes on from where it has run to', () => {
+    const { parts, library, motion } = open('e2e/chain-drive.json')
+    const [PULLED, LINK] = [5, 100]
+    const middle = parts.find((p) => p.id === PULLED)!.position
+    const lead = (motion: Motion) => {
+      const at = motion.spotIn(PULLED, add(middle, [0, 12, 0]))
+      return (frame: number) => ({ id: PULLED, at, to: add(middle, rotate(turn(Z, (frame * -7.5 * Math.PI) / 180), [0, 12, 0])) })
+    }
+    // Most of a turn, by a tooth in three steps.
+    run(motion, 35, Z, lead(motion))
+    const left = motion.parts()
+    const next = startMotion(parts, [], library, left)
+    for (const [i, p] of next.parts().entries()) expect(distance(p.position, left[i].position), `part ${p.id}`).toBeLessThan(0.05)
+
+    run(next, 3, Z, lead(next))
+    const links = left.filter((p) => p.id >= LINK)
+    // Every link is where the one ahead of it was. They are numbered the other way around.
+    for (const [i, link] of links.entries()) expect(distance(next.parts().find((p) => p.id === link.id)!.position, links.at(i - 1)!.position)).toBeLessThan(0.05)
+  })
+
   test('what is on a link goes with it, also if it was placed first', () => {
     const { parts } = parseProject(readFileSync('e2e/chain-drive.json', 'utf8'))
     const [chain, link] = [parts.filter((p) => p.id !== 100), { ...parts.find((p) => p.id === 100)!, part: '228-2500-231' }]
