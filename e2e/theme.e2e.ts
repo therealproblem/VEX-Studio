@@ -31,7 +31,7 @@ test('the dark theme changes the app but not the manual', async ({ page }, info)
   const styles = ['standard', 'realistic', 'instructions', 'vex']
   const light = []
   for (const style of styles) light.push(await exported(page, style))
-  expect(light[0].pictures).toHaveLength(10)
+  expect(light[0].pictures).toHaveLength(19) // one for the first step, two for each of the nine others
   await button(page, 'Steps').click()
   await page.getByLabel('Style').selectOption('standard')
   await button(page, 'Build').click()

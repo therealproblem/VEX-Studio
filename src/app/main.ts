@@ -28,6 +28,7 @@ const LANGUAGE_STORE = 'vex-studio.language'
 const THEME_STORE = 'vex-studio.theme'
 const STYLE_STORE = 'vex-studio.style'
 const SEE_THROUGH_STORE = 'vex-studio.see-through'
+const GUIDES_STORE = 'vex-studio.guides'
 const COLORS = { White: '#f2f2f2', Grey: '#9a9da1', Black: '#2b2d30', Red: '#d22630', Orange: '#ff8200', Yellow: '#ffcd00', Green: '#00933b', Blue: '#0077c8', Purple: '#5f259f', Pink: '#e0458b' }
 
 const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
@@ -52,13 +53,18 @@ function setSeeThrough(is: boolean) {
   button('see-through').setAttribute('aria-pressed', String(is))
 }
 setSeeThrough(localStorage.getItem(SEE_THROUGH_STORE) === 'on')
+function setGuides(is: boolean) {
+  view.setGuides(is)
+  button('guides').setAttribute('aria-pressed', String(is))
+}
+setGuides(localStorage.getItem(GUIDES_STORE) !== 'off')
 const plan = createPlanner(library)
 function saveSteps(next?: Step[]) {
   const { steps: _, ...project } = history.present
   change(next ? { ...project, steps: next } : project)
 }
 const steps = createStepsPanel(view, library, pictures, plan, saveSteps)
-const manual = createManual(view, library, pictures, plan, new Map(Object.entries(COLORS).map(([name, color]) => [color, name])), saveSteps)
+const manual = createManual(view, library, pictures, plan, saveSteps)
 const showName = nameBox(get('build-name'), () => history.present.name ?? '', (name) => {
   const { name: _, ...project } = history.present
   change({ ...project, ...(name && { name }) })
@@ -925,6 +931,12 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
   'see-through': () => {
     setSeeThrough(!view.isSeeThrough())
     localStorage.setItem(SEE_THROUGH_STORE, view.isSeeThrough() ? 'on' : 'off')
+    manual.forget()
+    if (mode === 'manual') manual.open(history.present)
+  },
+  guides: () => {
+    setGuides(!view.hasGuides())
+    localStorage.setItem(GUIDES_STORE, view.hasGuides() ? 'on' : 'off')
     manual.forget()
     if (mode === 'manual') manual.open(history.present)
   },

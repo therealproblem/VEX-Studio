@@ -1,10 +1,10 @@
 import { asParts, cablesAddedIn, cablesWithin, fitCables, layCables } from '../core/cables.ts'
 import { guidesFor, movedBy, planPulls, type Guide } from '../core/explode.ts'
-import { isWords, language, partName, t } from '../core/language.ts'
+import { language, partName, t } from '../core/language.ts'
 import type { Part } from '../core/part.ts'
 import { alike, type Camera, type PlacedPart, type Project, type Step } from '../core/project.ts'
 import { findJoints } from '../core/snap.ts'
-import { addedIn, builtBy, type Plan } from '../core/steps.ts'
+import { addedIn, builtBy } from '../core/steps.ts'
 import { stretchTires } from '../core/stretch.ts'
 import { add, length, type Vec3 } from '../core/vec.ts'
 import type { Planner } from './planner.ts'
@@ -37,7 +37,6 @@ type Rest<All extends unknown[]> = All extends [unknown, ...infer Others] ? Othe
 
 /** What the pages are made from. */
 interface Book {
-  plan: Plan
   /** The steps of the plan, with the switches on the pages as they are now. */
   steps: Step[]
   parts: Map<number, PlacedPart>
@@ -47,8 +46,8 @@ interface Book {
   wired: (standing: PlacedPart[]) => PlacedPart[]
   /** What stands after a step, what is new, and the parts to take for it. */
   stepAt: (i: number) => { standing: PlacedPart[]; fresh: Set<number>; needed: PlacedPart[] }
-  /** A picture for a step, which can be dragged to turn it. `seen` is asked again each time, because cables that aren't on show lose their shape. */
-  shot: (i: number, alt: string, seen: () => PlacedPart[], ...picture: Rest<Parameters<View['picture']>>) => Promise<HTMLElement>
+  /** The pictures of a step: with the new parts still off and lines to where they go, then with them on. Only the second if nothing comes off. `sizeOf` tells how large one is that takes this share of the room. */
+  shotsOf: (i: number, sizeOf: (share: number) => [width: number, height: number]) => Promise<HTMLElement>
   /** Goes before every picture and page, because once the pages aren't wanted the view is needed elsewhere. */
   goOn: () => void
   /** Adds a page with some of the steps. `make` is told how many pages come before it. */
@@ -56,7 +55,7 @@ interface Book {
 }
 
 /** The manual: a page for each step and a list of all parts, printed or saved as PDF by the browser. */
-export function createManual(view: View, library: Map<string, Part>, pictures: Map<string, string>, plan: Planner, colorNames: Map<string, string>, save: (steps: Step[]) => void) {
+export function createManual(view: View, library: Map<string, Part>, pictures: Map<string, string>, plan: Planner, save: (steps: Step[]) => void) {
   const pages = document.getElementById('pages')!
   const note = document.getElementById('manual-note')!
   const print = document.getElementById('print') as HTMLButtonElement
@@ -81,14 +80,11 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
   }
   const image = (src: string, alt: string) => Object.assign(new Image(), { src, alt })
 
-  /** One line per kind of part, with a picture and how many. */
+  /** One line per kind of part, whatever its colour, with a picture and how many. */
   function partsList(parts: PlacedPart[], hasNumbers: boolean) {
-    const rows = alike(parts).map((same) => {
-      const [{ part, color }] = same
+    const rows = [...Map.groupBy(parts, (p) => p.part)].map(([part, same]) => {
       const picture = Object.assign(new Image(), { src: pictures.get(part)!, alt: '' })
-      const colorName = color && (colorNames.get(color) ?? color)
-      const details = [colorName && isWords(colorName) ? t(colorName) : colorName, hasNumbers && part].filter(Boolean).join(t(', '))
-      return element('li', '', picture, element('b', '', `${same.length} ×`), element('span', '', partName(library.get(part)!), element('small', '', details)))
+      return element('li', '', picture, element('b', '', `${same.length} ×`), element('span', '', partName(library.get(part)!), ...(hasNumbers ? [element('small', '', part)] : [])))
     })
     return element('ul', rows.length > 9 ? 'needed small' : 'needed', ...rows)
   }
@@ -107,17 +103,17 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
   }
 
   /** A page for each step, then one with all parts. */
-  async function drawSheets({ steps, all, wired, stepAt, shot, goOn, addSteps }: Book) {
+  async function drawSheets({ steps, all, stepAt, shotsOf, goOn, addSteps }: Book) {
     const numberOf = (page: number) => element('span', '', t('{0} of {1}', page, steps.length + 1))
     async function sheet(i: number) {
       const step = steps[i]
-      const { standing, fresh, needed } = stepAt(i)
-      const picture = await shot(i, t('The robot after step {0}, with the new parts outlined', i + 1), () => wired(standing), fresh, step.camera, PICTURE.width, PICTURE.height)
+      const { needed } = stepAt(i)
+      const shots = await shotsOf(i, (share) => [PICTURE.width, PICTURE.height * share])
       const lists = [
         ...(step.joins === undefined ? [] : [element('p', 'needed', t('Join piece {0} on.', step.joins))]),
         ...(step.joins === undefined || needed.length ? [partsList(needed, false)] : []),
       ]
-      return element('section', 'page', element('h2', '', titleOf(step, i)), element('div', '', ...lists), picture, element('p', 'foot', numberOf(i + 1)))
+      return element('section', 'page', element('h2', '', titleOf(step, i)), element('div', '', ...lists), shots, element('p', 'foot', numberOf(i + 1)))
     }
     for (const i of steps.keys()) await addSteps([i], () => sheet(i))
     goOn()
@@ -126,9 +122,7 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
   }
 
   /** Pages like those of VEX's own booklets: a cover, all parts, then the steps two by two. */
-  async function drawBooklet({ plan, steps, parts, all, wired, stepAt, shot, goOn, addSteps }: Book) {
-    const joints = findJoints([...parts.values()], library)
-    const pulls = planPulls(plan, [...parts.values()], library)
+  async function drawBooklet({ steps, parts, all, wired, stepAt, shotsOf, goOn, addSteps }: Book) {
     const mm = (size: number) => `calc(${size.toFixed(1)} * var(--mm))`
     const foot = (before: number) => element('p', 'foot', element('span', '', String(before + 1).padStart(2, '0')))
 
@@ -151,41 +145,25 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
     async function strip(needed: PlacedPart[], joins?: number) {
       const items: HTMLElement[] = []
       for (const same of alike(needed)) {
-        const part = library.get(same[0].part)!
-        const size = sizeIn(part.name)
-        items.push(element('li', '', await portrait(same[0], 45, 20, partName(part)), element('span', '', ...(size ? [element('i', 'size', size)] : []), element('b', '', `x${same.length}`))))
+        const name = partName(library.get(same[0].part)!)
+        const size = sizeIn(name)
+        const count = element('span', '', ...(size ? [element('i', 'size', size)] : []), element('b', '', `x${same.length}`))
+        items.push(element('li', '', await portrait(same[0], 45, 20, ''), count, element('small', '', name.slice(size.length).trim())))
       }
       return element('div', 'strip', ...(joins === undefined ? [] : [element('p', '', t('Join piece {0} on.', joins))]), element('ul', items.length > MOST_IN_ROW ? 'needed many' : 'needed', ...items))
     }
 
-    /** One step: first with the new parts still off and lines to where they go, then with them on. */
     async function cell(i: number, isAlone: boolean) {
       const step = steps[i]
-      const { standing, fresh, needed } = stepAt(i)
-      const off = movedBy(pulls[i], standing.map((p) => p.id), i, 1)
-      const still = standing.filter((p) => !length(off.get(p.id)!))
-      const isApart = still.length < standing.length
-      const cut = async (seen: () => PlacedPart[], from: Parameters<typeof view.picture>[2], share: number, alt: string, guides?: Guide[]) => {
-        const [width, height] = isAlone ? [204 * share, 102] : [102, 102 * share]
-        const made = await shot(i, alt, seen, fresh, from, width * DOTS_PER_MM, height * DOTS_PER_MM, { guides })
-        made.style.flexGrow = String(share)
-        return made
-      }
-      const shots: HTMLElement[] = []
-      if (isApart) {
-        const apart = stretchTires(standing.map((p) => ({ ...p, position: add(p.position, off.get(p.id)!) })), library)
-        const side = step.camera && add(step.camera.position, step.camera.target, -1)
-        shots.push(await cut(() => [...apart, ...wired(still).slice(still.length)], side, 0.6, '', guidesFor(joints, parts, off, library)))
-      }
-      const now = view.getCamera()
-      shots.push(await cut(() => wired(standing), step.camera ?? (isApart ? add(now.position, now.target, -1) : undefined), isApart ? 0.4 : 1, t('The robot after step {0}, with the new parts outlined', i + 1)))
+      const { needed } = stepAt(i)
+      const shots = await shotsOf(i, (share) => (isAlone ? [204 * share * DOTS_PER_MM, 102 * DOTS_PER_MM] : [102 * DOTS_PER_MM, 102 * share * DOTS_PER_MM]))
 
       const number = element('span', 'gear', String(i + 1))
       number.insertAdjacentHTML('afterbegin', `<svg viewBox="0 0 100 100" aria-hidden="true"><polygon points="${GEAR}"/></svg>`)
       const label = [step.piece && t('Piece {0}', step.piece), step.name].filter(Boolean).join(t(', '))
       const title = element('h2', '', number, label)
       title.setAttribute('aria-label', titleOf(step, i))
-      return element('article', '', await strip(needed, step.joins), title, element('div', 'shots', ...shots))
+      return element('article', '', await strip(needed, step.joins), title, shots)
     }
 
     const { drawing: robot } = await view.picture(wired([...parts.values()]), new Set([...parts.keys(), ...all.map((p) => p.id)]), undefined, 1500, 1050, { isCover: true })
@@ -262,7 +240,8 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
     const blocked = new Set<number>()
     /** What each picture shows, to turn it. `side` is where it is seen from. */
     const shots = new WeakMap<Element, { i: number; side: Vec3; aspect: number; seen: () => PlacedPart[]; draft: (side: Vec3) => Promise<Blob> }>()
-    const shot: Book['shot'] = async (i, alt, seen, fresh, from, width, height, options) => {
+    /** A picture for a step, which can be dragged to turn it. `seen` is asked again each time, because cables that aren't on show lose their shape. */
+    async function shot(i: number, alt: string, seen: () => PlacedPart[], ...[fresh, from, width, height, options]: Rest<Parameters<View['picture']>>) {
       async function shoot(from?: Camera | Vec3, isDraft = false) {
         goOn()
         const { drawing, isBlocked } = await view.picture(seen(), fresh, from, width, height, { ...options, fades: isFaded(i), isDraft })
@@ -274,6 +253,29 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
       const { position, target } = view.getCamera()
       shots.set(made, { i, side: add(position, target, -1), aspect: width / height, seen, draft: (side) => shoot(side, true) })
       return made
+    }
+    const joints = findJoints([...parts.values()], library)
+    const pulls = planPulls(answer.plan, [...parts.values()], library)
+    const shotsOf: Book['shotsOf'] = async (i, sizeOf) => {
+      const { camera } = steps[i]
+      const { standing, fresh } = stepAt(i)
+      const off = movedBy(pulls[i], standing.map((p) => p.id), i, 1)
+      const still = standing.filter((p) => !length(off.get(p.id)!))
+      const isApart = still.length < standing.length
+      const cut = async (seen: () => PlacedPart[], from: Camera | Vec3 | undefined, share: number, alt: string, guides?: Guide[]) => {
+        const made = await shot(i, alt, seen, fresh, from, ...sizeOf(share), { guides })
+        made.style.flexGrow = String(share)
+        return made
+      }
+      const shots: HTMLElement[] = []
+      if (isApart) {
+        const apart = stretchTires(standing.map((p) => ({ ...p, position: add(p.position, off.get(p.id)!) })), library)
+        const side = camera && add(camera.position, camera.target, -1)
+        shots.push(await cut(() => [...apart, ...wired(still).slice(still.length)], side, 0.6, '', guidesFor(joints, parts, off, library)))
+      }
+      const now = view.getCamera()
+      shots.push(await cut(() => wired(standing), camera ?? (isApart ? add(now.position, now.target, -1) : undefined), isApart ? 0.4 : 1, t('The robot after step {0}, with the new parts outlined', i + 1)))
+      return element('div', 'shots', ...shots)
     }
     const addSteps: Book['addSteps'] = async (which, make) => {
       async function put(old?: HTMLElement) {
@@ -297,7 +299,7 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
         setDone(true)
         return next
       }
-      /** The picture of a whole step. In the VEX style another comes before it, with the new parts still off. */
+      /** The picture of a whole step. Another can come before it, with the new parts still off. */
       const lastShot = (page: HTMLElement, i: number) => [...page.querySelectorAll('.shot')].findLast((e) => shots.get(e)!.i === i)!
       /** Goes back to the view that is picked automatically, in all pictures of a step. */
       function resetFor(page: HTMLElement, i: number) {
@@ -361,7 +363,7 @@ export function createManual(view: View, library: Map<string, Part>, pictures: M
       await put()
     }
     const drawPages = view.getStyle() === 'vex' ? drawBooklet : drawSheets
-    await drawPages({ plan: answer.plan, steps, parts, all, wired, stepAt, shot, goOn, addSteps })
+    await drawPages({ steps, parts, all, wired, stepAt, shotsOf, goOn, addSteps })
     goOn()
     setDone(true)
     const missing = next.parts.length - parts.size

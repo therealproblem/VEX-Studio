@@ -524,6 +524,7 @@ canvas {
 .strip .needed {
   display: flex;
   flex: 1;
+  align-self: stretch;
   gap: calc(1 * var(--mm)) calc(4 * var(--mm));
   min-width: 0;
 }
@@ -531,14 +532,27 @@ canvas {
   flex-wrap: wrap;
 }
 .strip li {
+  display: grid;
   flex: 0 1 auto;
+  grid-template: 1fr auto / auto auto; /* so that all counts are on one level, and all names */
   gap: calc(1 * var(--mm));
+  justify-content: start;
   align-items: end;
   min-width: 0;
   padding: 0;
 }
+.strip small {
+  grid-column: 1 / -1;
+  align-self: start;
+  width: 0; /* a long name wraps, and doesn't make room for itself */
+  min-width: max(100%, calc(12 * var(--mm)));
+  min-height: 3lh; /* as many lines as the longest names take */
+  font-size: calc(2.1 * var(--mm));
+  line-height: 1.15;
+}
 .vex .needed img {
   flex: 0 1 auto;
+  max-width: 100%;
   min-width: 0;
   object-fit: contain;
 }
@@ -590,12 +604,14 @@ canvas {
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+.vex .shots {
   padding: 0 calc(3 * var(--mm)) calc(1 * var(--mm));
 }
 article:only-of-type .shots {
   flex-direction: row;
 }
-.vex .shot {
+.shots .shot {
   flex: 1 1 0;
   min-height: 0;
 }
@@ -649,9 +665,13 @@ article:only-of-type .shots {
 .page.vex.cover {
   grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
   justify-items: center;
-  padding: calc(6 * var(--mm)) 0 calc(4 * var(--mm)) calc(13 * var(--mm));
   color: #fff;
   background: var(--blue);
+}
+/* Centred on what the green edge leaves free. Not padding of the page: there, --mm would follow the window instead. */
+.cover > * {
+  box-sizing: border-box;
+  padding-left: calc(13 * var(--mm));
 }
 /* The green edge, wider at the foot. */
 .cover::before {
@@ -665,6 +685,7 @@ article:only-of-type .shots {
 .cover h2 {
   flex-direction: column;
   gap: calc(1 * var(--mm));
+  padding: calc(6 * var(--mm)) 0 0 calc(13 * var(--mm));
   color: inherit;
   font-weight: 400;
   font-size: calc(10 * var(--mm));
@@ -684,7 +705,7 @@ article:only-of-type .shots {
   object-fit: contain;
 }
 .cover p {
-  margin: 0;
+  margin: 0 0 calc(4 * var(--mm));
   font-size: calc(2.8 * var(--mm));
 }
 @page {

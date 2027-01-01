@@ -208,6 +208,8 @@ export const CHINESE = {
   'Build instructions': '搭建说明',
   'See through': '透视',
   'See through (fades what hides the outlined parts)': '透视（淡化遮挡所选零件的物体）',
+  'Guide lines': '引导线',
+  'Guide lines (show where split-apart parts go)': '引导线（显示拆开的零件装在哪里）',
   'Reset view': '重置视角',
   'Fades what hides the new parts on this page': '淡化此页中遮挡新零件的物体',
   'Build name': '作品名称',

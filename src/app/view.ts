@@ -213,7 +213,14 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     putAt(rings, placesOf(motors.filter((m) => !m.way)))
   }
 
-  const guides = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 24), drawnMaterial('#e0127c', true), 0)
+  const guides = new THREE.InstancedMesh<THREE.CylinderGeometry, THREE.Material>(new THREE.CylinderGeometry(1, 1, 1, 24), new THREE.Material(), 0)
+  let hasGuides = true
+  /** Flat ink where the parts are flat or plain, and a shiny rod among realistic parts. Blueprints have an ink of their own. */
+  function guideMaterial() {
+    const color = '#e0127c'
+    if (isDrawn(style)) return drawnMaterial(color, true)
+    return style === 'realistic' ? new THREE.MeshPhysicalMaterial({ color, roughness: 0.3, clearcoat: 0.6 }) : new THREE.MeshBasicMaterial({ color })
+  }
   guides.geometry.setAttribute(MARK, new THREE.InstancedBufferAttribute(new Float32Array(0), 2))
   for (const { geometry } of [dots, marker, arrows, rings]) geometry.setAttribute(MARK, new THREE.InstancedBufferAttribute(new Float32Array(2), 2, false, 1e9)) // the same for all
   scene.add(guides)
@@ -247,7 +254,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
 
   /**
    * Shows these parts, outlines the selected ones, and marks where a carried part has snapped.
-   * The guides show where parts go. Only the drawn styles have them. The parts in `faded` can be seen through.
+   * The guides show where parts go, unless they are switched off. The parts in `faded` can be seen through.
    */
   function show(parts: PlacedPart[], selected: Set<number>, snappedAt: Vec3 | null, guides: Guide[] = [], faded = new Set<number>()) {
     last = { parts, selected, guides, faded }
@@ -280,7 +287,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     const { parts, selected, guides } = last
     const faded = new Set([...last.faded, ...blocking].filter((id) => !selected.has(id)))
     hasNew = parts.some((p) => selected.has(p.id))
-    showGuides(isDrawn(style) ? guides : [], selected)
+    showGuides(hasGuides ? guides : [], selected)
     const byShape = Map.groupBy(
       parts.filter((p) => library.has(p.part)),
       (p) => p.part + (faded.has(p.id) ? FADED : ''),
@@ -619,6 +626,13 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     lookForHidden()
   }
 
+  function setGuides(is: boolean) {
+    hasGuides = is
+    place()
+    redraw()
+    lookForHidden()
+  }
+
   /** Fits the parts on show into the view, from the usual side unless another shows much more of the new ones and of the holes they go in. */
   function fitClearly(parts: PlacedPart[]) {
     let best = { side: SIDES[0].from, score: 0 }
@@ -742,6 +756,8 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     sun.intensity = isRealistic ? 1.5 : 1.8
     sky.visible = !isRealistic
     paintAround(isDark)
+    guides.material.dispose()
+    guides.material = guideMaterial()
     outline.visible = !isDrawn(style) // the drawn styles outline new parts themselves
     floor.visible = hasFloor && !isDrawn(style) // they are drawn on a blank page
     for (const [mesh, color] of [[marker, '#12a150'], [dots, '#1f5fbf'], [arrows, '#12a150'], [rings, '#d22630']] as const) {
@@ -758,7 +774,7 @@ export function createView(canvas: HTMLCanvasElement, library: Map<string, Part>
     redraw()
   }
 
-  return { show, showPorts, showTurns, setStyle, spotsInView, keepInView, setSeeThrough, lookNow, isSeeThrough: () => isSeeThrough, blocking: () => blocking, setDark, pick, asDeepAs, meet, onLevel, onLine, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, moveBy, getStyle: () => style, picture, cameraFrom, partPicture, showFloor, controls }
+  return { show, showPorts, showTurns, setStyle, spotsInView, keepInView, setSeeThrough, lookNow, isSeeThrough: () => isSeeThrough, setGuides, hasGuides: () => hasGuides, blocking: () => blocking, setDark, pick, asDeepAs, meet, onLevel, onLine, project, canSee, lookFrom, screenAxes, fit, fitClearly, getCamera, setCamera, moveBy, getStyle: () => style, picture, cameraFrom, partPicture, showFloor, controls }
 }
 
 /** The side to look from after dragging this far, in heights of the picture. Turns as the 3D view does. */

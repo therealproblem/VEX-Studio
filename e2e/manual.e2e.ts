@@ -142,11 +142,13 @@ test('the manual has a page for each step and a list of all parts', async ({ pag
   await expect(pages).toHaveCount(11)
   await expect(pages.nth(1).locator('h2')).toHaveText('Step 2')
   await expect(pages.nth(1).locator('.needed li')).toHaveText(['4 ×1x1 Connector Pin'])
+  // The first step is one beam. The others are shown before and after their parts go on.
+  expect(await pages.evaluateAll((all) => all.map((p) => p.querySelectorAll('.shot').length))).toEqual([1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0])
   await expect(pages.nth(9).locator('h2')).toHaveText('Step 10: Tires')
   await expect(pages.nth(10).locator('h2')).toHaveText('All parts (31)')
   const counts = await pages.nth(10).locator('.needed b').allTextContents()
   expect(counts.reduce((sum, c) => sum + parseInt(c), 0)).toBe(31)
-  await expect(pages.nth(10)).toContainText('Red')
+  await expect(pages.nth(10)).not.toContainText('Red')
   await page.screenshot({ path: info.outputPath('manual.png') })
 
   for (const format of ['A4', 'Letter']) {
@@ -222,9 +224,9 @@ test('the VEX manual style lays the manual out like a VEX booklet', async ({ pag
   await expect(pages.nth(2).locator('article')).toHaveCount(2)
   await expect(pages.nth(2).locator('.foot')).toHaveText('03')
   const [first, second] = [0, 1].map((i) => pages.nth(2).locator('article').nth(i))
-  await expect(first.locator('.strip')).toHaveText('2x12x1')
+  await expect(first.locator('.strip')).toHaveText('2x12x1Beam')
   await expect(first.locator('.shot')).toHaveCount(1)
-  await expect(second.locator('.strip')).toHaveText('1x1x4')
+  await expect(second.locator('.strip')).toHaveText('1x1x4Connector Pin')
   await expect(second.locator('.shot')).toHaveCount(2)
 
   // Nothing sticks out of a page, and each prints on a sheet of its own whatever the paper.
@@ -316,7 +318,7 @@ for (const [style, step] of [['instructions', 1], ['vex', 2]] as const)
     await expect(print).toBeEnabled({ timeout: 20_000 })
     const pictures = () => page.locator('.page').evaluateAll((all) => all.map((p) => [...p.querySelectorAll<HTMLImageElement>('.shot img')].map((i) => i.src).join()))
     const cameras = async () => (await studio.project()).steps?.map((s) => s.camera)
-    const shot = page.locator('.shot').nth(step) // in the VEX style, step 2 with its parts still off
+    const shot = page.locator('.shot').nth(step) // one of the two of step 2
     const drag = async (right: number, down: number) => {
       await shot.scrollIntoViewIfNeeded()
       const box = (await shot.boundingBox())!
