@@ -13,8 +13,7 @@
         <button id="build" aria-pressed="true" aria-label="Build" data-tip="Build"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg></button>
         <button id="plan" aria-pressed="false" aria-label="Steps" data-tip="Steps"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6h10M10 12h10M10 18h10M4 5l1.5-1v4M4 11h2l-2 3h2M4 16.5h2v3H4M4.5 18H6"/></svg></button>
         <button id="book" aria-pressed="false" aria-label="Manual" data-tip="Manual"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6c-2-1.5-5-2-8-2v14c3 0 6 .5 8 2 2-1.5 5-2 8-2V4c-3 0-6 .5-8 2zM12 6v14"/></svg></button>
-        <button id="motion" aria-pressed="false" aria-label="Motion" data-tip="Motion (M)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M4.5 9.5a8 8 0 0 1 14-2M19 3.5v4h-4M19.5 14.5a8 8 0 0 1-14 2M5 20.5v-4h4"/></svg></button>
-        <button id="gravity" aria-pressed="false" aria-label="Gravity" data-tip="Gravity (G)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M12 11v6M9.5 14.5L12 17l2.5-2.5"/><rect x="8.5" y="3" width="7" height="5"/></svg></button>
+        <button id="simulation" aria-pressed="false" aria-label="Simulation" data-tip="Simulation (S)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 3h7M9.8 3v5.6L4.6 18.2a1.9 1.9 0 0 0 1.7 2.8h11.4a1.9 1.9 0 0 0 1.7-2.8L14.2 8.6V3M6.6 14.6h10.8"/></svg></button>
         <button id="fit" aria-label="Show all" data-tip="Show all (F)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><rect x="9" y="9" width="6" height="6"/></svg></button>
         <button id="see-through" aria-pressed="false" aria-label="See through" data-tip="See through (fades what hides the outlined parts)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6V4h11v11h-2"/><rect x="4" y="9" width="11" height="11" stroke-dasharray="2.2 2.2"/></svg></button>
         <span id="style-button" data-tip="Style">
@@ -89,7 +88,7 @@
         <button id="split-off">Split off</button>
       </fieldset>
     </aside>
-    <canvas id="view" tabindex="0" aria-label="3D view of your robot" data-mode="build steps motion gravity"></canvas>
+    <canvas id="view" tabindex="0" aria-label="3D view of your robot" data-mode="build steps simulation"></canvas>
     <main id="manual" aria-label="Manual" data-mode="manual" hidden>
       <p id="manual-note" role="status"></p>
       <div id="pages"></div>

@@ -7,13 +7,6 @@ import { add, flatten, length, times, type Vec3 } from '../core/vec.ts'
 
 export type Fall = Awaited<ReturnType<typeof startFall>>
 
-/** Where the parts of a robot are, the way each cable goes between them, and which motors to switch so that those run that did. */
-export interface Stance {
-  parts: PlacedPart[]
-  ways: Map<number, Vec3[]>
-  clicks: number[]
-}
-
 /** How far a robot goes before the camera goes along, in millimetres. So the view stays as it is while a robot only settles or moves its arm. */
 const LEASH = 50
 
@@ -45,8 +38,8 @@ export function createLoop(move: (seconds: number) => boolean, isStuck: () => bo
 }
 
 /**
- * Puts the weight on a robot, lets it fall, lets its motors run and lets a hand pull at it, and shows it. It starts as it is built,
- * unless it stands in another way. The camera is to `follow` a robot that drives away. The project itself never changes.
+ * Puts the weight on a robot as it is built, lets it fall, lets its motors run and lets a hand pull at it, and shows it. The camera
+ * is to `follow` a robot that drives away. The project itself never changes.
  */
 export async function startFall(
   { parts: all, cables = [] }: Project,
@@ -55,14 +48,11 @@ export async function startFall(
   follow: (by: Vec3) => void,
   onStuck: (isStuck: boolean) => void,
   onError: (error: unknown) => void,
-  stance?: Stance,
 ) {
   const { startGravity } = await import('../core/gravity.ts') // far larger than the rest of the app, so it waits until it is used
   const built = all.filter((p) => library.has(p.part))
-  const { parts, ways, clicks } = stance ?? { parts: built, ways: undefined, clicks: [] }
-  const gravity = await startGravity(built, cables, library, parts, tethersOf(cables, all, library))
-  clicks.forEach(gravity.switchMotor)
-  const cords = startCords(all, cables, library, gravity.bodyOf, parts, ways)
+  const gravity = await startGravity(built, cables, library, built, tethersOf(cables, all, library))
+  const cords = startCords(all, cables, library, gravity.bodyOf)
   function partsNow(): PlacedPart[] {
     const now = gravity.parts()
     return [...now, ...cords.parts(now)]
@@ -97,7 +87,6 @@ export async function startFall(
   loop.wake()
 
   return {
-    stance: (): Stance => ({ parts: gravity.parts(), ways: cords.ways(), clicks: gravity.clicks() }),
     parts: partsNow,
     motors: gravity.motors,
     /** Takes hold of a part where it is touched, if a hand can hold it there. */

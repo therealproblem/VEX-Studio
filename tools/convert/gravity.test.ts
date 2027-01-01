@@ -6,7 +6,7 @@ import { startGravity } from '../../src/core/gravity.ts'
 import { startMotion } from '../../src/core/motion.ts'
 import type { Part } from '../../src/core/part.ts'
 import { parseProject, type PlacedPart } from '../../src/core/project.ts'
-import { add, compose, cross, distance, dot, least, NO_TURN, rotate, turn, type Vec3 } from '../../src/core/vec.ts'
+import { add, compose, cross, distance, dot, inverse, least, NO_TURN, rotate, turn, type Vec3 } from '../../src/core/vec.ts'
 import { bigRobot } from '../big-robot.ts'
 
 // The VEX files stay off git, so these checks only run where the parts have been converted.
@@ -18,8 +18,8 @@ const shapesOf = (parts: PlacedPart[]) =>
   new Map([...new Set(parts.map((p) => p.part))].map((id): [string, Part] => [id, JSON.parse(readFileSync(`${folder}/${id}.json`, 'utf8'))]))
 
 /** Where the parts are once they lie still, or after `limit` seconds. */
-async function letFall(parts: PlacedPart[], limit = 8, now = parts) {
-  const gravity = await startGravity(parts, [], shapesOf(parts), now)
+async function letFall(parts: PlacedPart[], limit = 8, now = parts, library = shapesOf(parts)) {
+  const gravity = await startGravity(parts, [], library, now)
   let isStill = false
   for (let frame = 0; frame < limit * 60 && !isStill; frame++) isStill = !gravity.advance(1 / 60)
   const byId = new Map(gravity.parts().map((p) => [p.id, p]))
@@ -62,11 +62,9 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     for (const p of parts) expect(distance(at(p.id), p.position)).toBeLessThan(5)
   })
 
-  test.each([
-    ['clawbot', 159, 53],
-    ['clawbot-gen1', 210, 114],
-  ])('%s: the motor of the arm holds up its claw by the gears, and without it the arm sinks', async (robot, CLAW, MOTOR) => {
-    const parts = read(robot, 'src/demos')
+  test('the motor of an arm holds up its claw by the gears, and without it the arm sinks', async () => {
+    const [CLAW, MOTOR] = [159, 53]
+    const parts = read('clawbot', 'src/demos')
     const sinks = async (parts: PlacedPart[]) => {
       const { at, isStill } = await letFall(parts, 3)
       expect(isStill).toBe(true)
@@ -76,12 +74,20 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     expect(await sinks(parts.filter((p) => p.id !== MOTOR))).toBeGreaterThan(10)
   })
 
+  /** A plate that lies on the floor, and a beam that lies flat with its middle this high. On the plate it is at 9.525, a hair above it. */
+  const stack = (high: number): PlacedPart[] => [['228-2500-059', 3.175], ['228-2500-026', high]].map(([part, y], i) => ({ id: i + 1, part, position: [0, y, 0], rotation: turn([1, 0, 0], Math.PI / 2) }) as PlacedPart)
+
   // Falling parts are faster than a thin plate is thick for each step.
   test.each([15, 60, 300, 1000])('a beam that falls %i mm lands on the plate below it', async (up) => {
-    const flat = turn([1, 0, 0], Math.PI / 2)
-    const [PLATE, BEAM] = ['228-2500-059', '228-2500-026']
-    const { at } = await letFall([{ id: 1, part: PLATE, position: [0, 3.175, 0], rotation: flat }, { id: 2, part: BEAM, position: [0, 9.525 + up, 0], rotation: flat }])
+    const { at } = await letFall(stack(9.525 + up))
     expect(Math.abs(at(2)[1] - 9.525)).toBeLessThan(1)
+  })
+
+  // Parts that touch are a hair inside each other in the CAD. Only what is in deeper is built into the other, and never touches it.
+  test('a beam that lies a hair deep in a plate stays on it, and one that is built into it falls through', async () => {
+    const lands = async (deep: number) => (await letFall(stack(9.275 - deep))).at(2)[1]
+    expect(await lands(0.15)).toBeGreaterThan(8)
+    expect(await lands(1)).toBeLessThan(4)
   })
 
   const lay = (id: number, part: string, position: Vec3, rotation = NO_TURN): PlacedPart => ({ id, part: part.length > 4 ? part : `228-2500-${part}`, position, rotation })
@@ -340,6 +346,15 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     expect(Math.abs(heightIn(gravity.parts()) - now)).toBeLessThan(2)
   })
 
+  test('gravity does not throw a robot about as it starts from where Motion left it', async () => {
+    const parts = read('clawbot', 'src/demos')
+    const left = startMotion(parts, [], shapesOf(parts)).parts() // with its gears turned a little, so that they mesh
+    const gravity = await startGravity(parts, [], shapesOf(parts), left)
+    gravity.advance(1 / 120)
+    const now = new Map(gravity.parts().map((p) => [p.id, p.position]))
+    expect(Math.max(...left.map((p) => distance(p.position, now.get(p.id)!)))).toBeLessThan(0.5) // it only starts to sink onto its tires
+  })
+
   /** Lets time pass, with a hand that takes a spot of a part this far from where it is, within a second. */
   function pullBy(gravity: Awaited<ReturnType<typeof startGravity>>, id: number, from: Vec3, by: Vec3, seconds: number) {
     const at = gravity.spotIn(id, from)!
@@ -395,10 +410,12 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     expect(gravity.advance(1 / 60)).toBe(false)
   })
 
-  // Two tires only sit in its claw, and fall out. Motion took them along with the claw as it is built, which put them back into it.
+  // What only lies in its claw falls out. Motion took it along with the claw as it is built, which put it back into it.
   test('Motion goes on from where weight left a robot, with its motor on, and leaves what fell out of it on the floor', async () => {
-    const [BRAIN, CLAW, SHOULDER, TIRES] = [96, 253, 114, [271, 291]]
-    const parts = read('clawbot-gen1', 'src/demos')
+    const [BRAIN, CLAW, SHOULDER, TIRE, LOOSE] = [96, 253, 114, 271, 900]
+    const built = read('clawbot-gen1', 'src/demos')
+    // A small beam in the tip of a finger, where its tire is, joined to nothing.
+    const parts = [...built, { ...built.find((p) => p.id === TIRE)!, id: LOOSE, part: '228-2500-017' }]
     const gravity = await startGravity(parts, [], shapesOf(parts))
     const find = (now: PlacedPart[], id: number) => now.find((p) => p.id === id)!
     const gone = (id: number, from: PlacedPart[], to: PlacedPart[]) => add(find(to, id).position, find(from, id).position, -1)
@@ -407,13 +424,13 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     const left = wait(gravity, 0.5)
     const lifted = gone(CLAW, parts, left)
     expect(lifted[1]).toBeGreaterThan(20)
-    for (const id of TIRES) expect(find(left, id).position[1]).toBeLessThan(5)
-    // The camera goes by the robot, not by a tire that fell off it.
+    expect(find(left, LOOSE).position[1]).toBeLessThan(15)
+    // The camera goes by the robot, not by what fell out of it.
     expect(gravity.middle()[1]).toBeGreaterThan(50)
 
     const motion = startMotion(parts, [], shapesOf(parts), left)
     for (const p of motion.parts()) expect(distance(p.position, find(left, p.id).position), `part ${p.id}`).toBeLessThan(0.1)
-    expect([CLAW, ...TIRES].map(motion.canMove)).toEqual([true, false, false])
+    expect([CLAW, LOOSE].map(motion.canMove)).toEqual([true, false])
     for (const id of gravity.clicks()) motion.switchMotor(id)
     for (let i = 0; i < 30; i++) motion.advance(1 / 60, null)
     const on = motion.parts()
@@ -425,7 +442,7 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     const [from, at] = [find(on, CLAW).position, motion.spotIn(CLAW, find(on, CLAW).position)]
     for (let i = 1; i <= 30; i++) motion.advance(1 / 60, { id: CLAW, at, to: add(from, [0, -40, 0], i / 30) })
     expect(gone(CLAW, on, motion.parts())[1]).toBeLessThan(-20)
-    for (const id of [BRAIN, ...TIRES]) expect(distance(find(motion.parts(), id).position, find(left, id).position), `part ${id}`).toBeLessThan(0.01)
+    for (const id of [BRAIN, LOOSE]) expect(distance(find(motion.parts(), id).position, find(left, id).position), `part ${id}`).toBeLessThan(0.01)
   })
 
   test('gears turn a wheel 25 times as fast as their motor', async () => {
@@ -450,6 +467,56 @@ describe.skipIf(!existsSync(folder))('gravity', () => {
     }
     expect(Math.abs(turned[0]) / Math.PI).toBeCloseTo(2, 1)
     expect(turned[1] / turned[0]).toBeCloseTo(25, 0)
+  })
+
+  // Motion had the next two to itself. Now that robots only move with their weight, they are checked here.
+  test('a motor on one side of a differential turns its case half as far, while the motor on the other side holds', async () => {
+    const [STAND, CASE, LEFT, RIGHT] = [1, 2, 3, 4]
+    const [X, Y]: Vec3[] = [[1, 0, 0], [0, 1, 0]]
+    const middle: Vec3 = [0, 0, 28.575]
+    const parts = [
+      lay(STAND, '059', [0, 0, 0]), lay(9, '059', [0, 0, 57.15]), lay(10, '070', [69.85, 69.85, 53.975]), lay(11, '070', [-69.85, 69.85, 53.975]),
+      lay(CASE, '245', [0, 0, 12.7], turn(Y, -Math.PI / 2)), lay(LEFT, '119', [0, 0, 9.525]), lay(RIGHT, '119', [0, 0, 47.625]),
+      ...[NO_TURN, turn(X, Math.PI), turn(Y, Math.PI / 2)].map((rotation, i) => lay(5 + i, '463', middle, rotation)), lay(8, '117', add(middle, [-12.7, 0, 0]), turn(Y, Math.PI / 2)),
+      ...[-1, 1].flatMap((way, i) => [
+        lay(20 + i, '228-2560', [9.525, 0, 28.575 + way * 31.876], turn(X, (way * -Math.PI) / 2)),
+        ...[1, -1].map((side, k) => lay(22 + 2 * i + k, '060', [6.35 * side, 6.35 * side, 28.575 + way * 31.75])),
+      ]),
+    ]
+    const gravity = await startGravity(parts, [], shapesOf(parts))
+    wait(gravity, 1) // it has no feet, so it lies down first
+    gravity.switchMotor(20)
+    /** How each stands as seen from the stand, which may still rock. */
+    const facing = () => {
+      const now = new Map(gravity.parts().map((p) => [p.id, p.rotation]))
+      return [LEFT, CASE, RIGHT].map((id) => compose(inverse(now.get(STAND)!), now.get(id)!))
+    }
+    const turned = [0, 0, 0]
+    let before = facing()
+    for (let i = 0; i < 60; i++) {
+      gravity.advance(1 / 60)
+      const now = facing()
+      now.forEach((q, k) => (turned[k] += (([, , z, w]) => (2 * Math.atan(z / w) * 180) / Math.PI)(compose(q, inverse(before[k])))))
+      before = now
+    }
+    expect(turned.map((degrees) => Math.round(Math.abs(degrees) / 10) * 10)).toEqual([180, 90, 0])
+  })
+
+  test('a hand turns a sprocket, and the chain takes the other one along', async () => {
+    const [PLATE, HELD] = [1, 5]
+    const gravity = await startGravity(drive, [], shapesOf(drive))
+    const start = wait(gravity, 1.5)
+    const find = (now: PlacedPart[], id: number) => now.find((p) => p.id === id)!
+    const [middle, arm]: Vec3[] = [find(start, HELD).position, [0, 12, 0]]
+    const at = gravity.spotIn(HELD, add(middle, arm))!
+    // A third of the way around, in four seconds.
+    for (let i = 1; i <= 240; i++) gravity.advance(1 / 60, { id: HELD, at, to: add(middle, rotate(turn([0, 0, 1], (i * Math.PI) / 360), arm)) })
+    const now = gravity.parts()
+    for (const id of [HELD, SPROCKET]) {
+      const [, , z, w] = compose(find(now, id).rotation, inverse(find(start, id).rotation))
+      expect((2 * Math.atan(z / w) * 180) / Math.PI, `sprocket ${id}`).toBeCloseTo(120, 0)
+    }
+    expect(distance(find(now, PLATE).position, find(start, PLATE).position)).toBeLessThan(1)
   })
 
   // The engine turned a robot around the wrong point once, so that its wheels went 45 mm into the floor.

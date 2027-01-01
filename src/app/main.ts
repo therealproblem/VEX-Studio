@@ -14,11 +14,10 @@ import clawbot from '../demos/clawbot.json?raw'
 import driveBaseGen1 from '../demos/drive-base-gen1.json?raw'
 import { aimCarry, carriedParts, HIDDEN_SNAP_DISTANCE, SNAP_DISTANCE, startCarry, stretchCarry, turnCarry, windCarry, type Carry } from './carry.ts'
 import type { Style } from './drawing.ts'
-import { startFall, type Fall, type Stance } from './fall.ts'
+import { startFall, type Fall } from './fall.ts'
 import { createManual } from './manual.ts'
 import { nameBox } from './name-box.ts'
 import { createPlanner } from './planner.ts'
-import { startPlay, type Play } from './play.ts'
 import { createStepsPanel } from './steps-panel.ts'
 import { createView } from './view.ts'
 import { cableTrouble } from './words.ts'
@@ -63,7 +62,7 @@ const showName = nameBox(get('build-name'), () => history.present.name ?? '', (n
   const { name: _, ...project } = history.present
   change({ ...project, ...(name && { name }) })
 })
-let mode: 'build' | 'steps' | 'manual' | 'motion' | 'gravity' = 'build'
+let mode: 'build' | 'steps' | 'manual' | 'simulation' = 'build'
 /** Where the camera stood when building was last left. */
 let buildView: (Camera & { spots: Vec3[] }) | null = null
 let history: History = { past: [], present: EMPTY, future: [] }
@@ -76,12 +75,8 @@ let wiring: { part: string; from: PortRef | null; over: PortRef | null; moving?:
 /** The cable being dragged: what it does before and after the spot that is held, and where that spot is now. */
 let pull: (ReturnType<typeof grabAt> & { cable: Cable; spot: Vec3; to: Bend | null; opening: Vec3 | null }) | null = null
 let copied: PlacedPart[] = []
-/** The robot as it falls, once gravity has started. */
+/** The robot as it is simulated, once the engine has started. */
 let fall: Fall | null = null
-/** The robot while it can be moved by hand and by its motors. */
-let play: Play | null = null
-/** How the robot stood, and all of it with its cables, when it was last moved the other way: with its weight or without. It goes on from there. */
-let left: { stance: Stance; parts: PlacedPart[] } | null = null
 let pointer = { x: 0, y: 0 }
 
 // ---- Drawing the current state
@@ -112,11 +107,9 @@ function render() {
         ? t('Pick a step, or use the arrow keys. Drag to look around, scroll to zoom. Esc goes back to building.')
         : mode === 'manual'
           ? t('This is how the manual prints. Drag a picture to turn it. Change steps under Steps. Esc goes back to building.')
-          : mode === 'motion'
-            ? t('Drag a part, and all that is joined or geared to it moves along. Click a motor, or use the arrow keys and Enter, to run, reverse and stop it. Your robot stays as built. Esc goes back to building.')
-            : t('This is what gravity does to your robot. Drag a part to pull at it, and empty space to look around. Click a motor, or use the arrow keys and Enter, to run, reverse and stop it. Your robot stays as built. Esc goes back to building.'),
+          : t('This simulates your robot: gravity pulls at it, and its parts push each other. Drag a part to pull at it, and empty space to look around. Click a motor, or use the arrow keys and Enter, to run, reverse and stop it. Your robot stays as built. Esc goes back to building.'),
     )
-    if (isMoving()) showMoving(wholeRobot())
+    if (mode === 'simulation') showMoving(wholeRobot())
     return
   }
 
@@ -311,7 +304,7 @@ async function restore() {
   try {
     const project = parseProject(text)
     await loadShapes(shapesIn(project))
-    if (isMoving()) setMode('build')
+    if (mode === 'simulation') setMode('build')
     history = { past: [], present: project, future: [] }
     lastSaved = project
     saveState = 'Saved in this browser'
@@ -341,7 +334,7 @@ async function openProject(text: string | Promise<string>, name: () => string) {
   try {
     const project = parseProject(await text)
     await loadShapes(shapesIn(project))
-    if (isMoving()) setMode('build')
+    if (mode === 'simulation') setMode('build')
     drop(false)
     change(project)
     say(() => t('Opened {0}. Undo brings back what you had.', name()))
@@ -628,39 +621,25 @@ function travel(step: typeof undo) {
   setHistory(step(history))
 }
 
-/** Whether the robot moves by itself or by hand, rather than being built. */
-const isMoving = () => mode === 'motion' || mode === 'gravity'
 const showMoving = (parts: PlacedPart[]) => view.show(parts, selected, null)
 
 function giveUp(error: unknown) {
   console.error(error)
-  if (!isMoving()) return
-  const failed = mode
+  if (mode !== 'simulation') return
   setMode('build')
-  say(() => (failed === 'motion' ? t('Motion stopped working. Try it again.') : t('Gravity stopped working. Try it again.')))
-}
-
-function takeHold() {
-  try {
-    const tell = (isStuck: boolean) => say(() => (isStuck ? t("That can't move. What it is joined or geared to holds it in place.") : ''))
-    play = startPlay(history.present, library, showMoving, tell, giveUp, left?.stance)
-    if (!play.canMove()) say(() => t('Nothing can move here yet. Parts turn on a single pin, on a shaft or in a motor.'))
-  } catch (error) {
-    giveUp(error)
-  }
+  say(() => t('The simulation stopped working. Try it again.'))
 }
 
 /** Runs a motor, turns it around, and then stops it. */
 function switchMotor(id: number) {
-  const robot = play ?? fall
-  if (!robot || history.present.parts.find((p) => p.id === id)?.part !== MOTOR) return
-  const isOn = robot.switchMotor(id)
+  if (!fall || history.present.parts.find((p) => p.id === id)?.part !== MOTOR) return
+  const isOn = fall.switchMotor(id)
   say(() => (isOn ? '' : t('This motor has nothing it can turn.')))
 }
 
 /** Outlines the next motor, for Enter to run. */
 function pickMotor(by: 1 | -1) {
-  const { motors } = (play ?? fall)!
+  const { motors } = fall!
   if (!motors.length) return
   const at = motors.findIndex((id) => selected.has(id))
   selected = new Set([motors.at(at < 0 && by < 0 ? -1 : (at + by) % motors.length)!])
@@ -670,15 +649,15 @@ function pickMotor(by: 1 | -1) {
 }
 
 async function letGo() {
-  const [model, start] = [history.present, left]
+  const model = history.present
   try {
     const tell = (isStuck: boolean) => say(() => (isStuck ? t('A motor is stuck. What it turns is too heavy, or something is in its way.') : ''))
-    const next = await startFall(model, library, showMoving, view.moveBy, tell, giveUp, start?.stance)
-    // Gravity may have been turned off meanwhile, and even on again.
-    if (mode !== 'gravity' || fall || history.present !== model || left !== start) next.stop()
+    const next = await startFall(model, library, showMoving, view.moveBy, tell, giveUp)
+    // The simulation may have been left meanwhile, and even opened again.
+    if (mode !== 'simulation' || fall || history.present !== model) next.stop()
     else fall = next
   } catch (error) {
-    if (mode === 'gravity') giveUp(error) // not Motion, if that was turned on meanwhile
+    giveUp(error)
   }
 }
 
@@ -691,32 +670,27 @@ function setMode(next: typeof mode) {
   if (mode === 'build') buildView = { ...view.getCamera(), spots: view.spotsInView() }
   if (mode === 'steps') steps.close()
   if (mode === 'manual') manual.close()
-  const robot = play ?? fall
-  // Gravity may not have started yet. Then the robot still stands as it was left before.
-  left = next === 'motion' || next === 'gravity' ? (robot ? { stance: robot.stance(), parts: robot.parts() } : left) : null
   fall?.stop()
-  play?.stop()
-  fall = play = null
+  fall = null
   mode = next
   for (const e of document.querySelectorAll<HTMLElement>('[data-mode]')) e.hidden = !e.dataset.mode!.split(' ').includes(mode)
-  for (const [id, own] of [['build', 'build'], ['plan', 'steps'], ['book', 'manual'], ['motion', 'motion'], ['gravity', 'gravity']]) button(id).setAttribute('aria-pressed', String(own === mode))
+  for (const [id, own] of [['build', 'build'], ['plan', 'steps'], ['book', 'manual'], ['simulation', 'simulation']]) button(id).setAttribute('aria-pressed', String(own === mode))
   button('fit').disabled = mode === 'manual'
-  view.showFloor(mode === 'build' || isMoving())
+  view.showFloor(mode === 'build' || mode === 'simulation')
   paintView()
   if (mode === 'steps') steps.open(history.present)
   if (mode === 'manual') manual.open(history.present)
-  if (mode === 'build' || (isMoving() && !left)) {
+  if (mode === 'build' || mode === 'simulation') {
     view.setCamera(buildView!)
     view.keepInView(buildView!.spots) // the style may have changed meanwhile
   }
-  if (mode === 'motion') takeHold()
-  if (mode === 'gravity') void letGo()
+  if (mode === 'simulation') void letGo()
   render()
 }
 
 function wholeRobot() {
   const { parts, cables } = history.present
-  return (play ?? fall)?.parts() ?? left?.parts ?? [...parts, ...layCables(cables, parts, parts, library)]
+  return fall?.parts() ?? [...parts, ...layCables(cables, parts, parts, library)]
 }
 
 const showAll = () => {
@@ -758,10 +732,10 @@ canvas.addEventListener(
     track(e)
     clicked = undefined
     if (e.button !== 0) return
-    const hit = carry || wiring || (mode !== 'build' && !isMoving()) ? null : view.pick(pointer.x, pointer.y)
+    const hit = carry || wiring || (mode !== 'build' && mode !== 'simulation') ? null : view.pick(pointer.x, pointer.y)
     const cable = history.present.cables?.find((c) => c.id === hit?.id)
     if (canStretch()) aim()
-    const isLoose = mode === 'build' || (hit && (play ?? fall)?.take(hit.id, hit.at))
+    const isLoose = mode === 'build' || (hit && fall?.take(hit.id, hit.at))
     press = { ...pointer, hit, part: cable || !isLoose ? null : hit, cable: cable && !cable.rope && mode === 'build' ? hit : null, row: canStretch() ? carry!.pose : null, around: e.shiftKey, moved: false }
     // Dragging a part moves it or lays a row of it, and dragging a cable pulls it. Dragging anywhere else turns the camera.
     view.controls.enabled = !press.part && !press.cable && !press.row
@@ -775,7 +749,7 @@ canvas.addEventListener('pointermove', (e) => {
   if (press) press.around = e.shiftKey
   // Shift-drag waits a little longer, to be sure which way the pull goes.
   if (press && Math.hypot(pointer.x - press.x, pointer.y - press.y) > (e.shiftKey ? 12 : 4)) press.moved = true
-  if (isMoving()) return press?.moved && press.part ? (play ?? fall)?.pull(view.asDeepAs(pointer.x, pointer.y, press.part.at)) : undefined
+  if (mode === 'simulation') return press?.moved && press.part ? fall?.pull(view.asDeepAs(pointer.x, pointer.y, press.part.at)) : undefined
   if (press?.moved && press.part && !carry) {
     const { id, at } = press.part
     if (!selected.has(id)) selected = new Set([id])
@@ -793,9 +767,9 @@ canvas.addEventListener('pointerup', (e) => {
   const done = press
   press = null
   view.controls.enabled = true
-  ;(play ?? fall)?.letGo()
+  fall?.letGo()
   if (e.button !== 0 || !done) return pull || wiring?.moving ? drop(false) : undefined
-  if (isMoving()) return done.moved || !done.hit ? undefined : switchMotor(done.hit.id)
+  if (mode === 'simulation') return done.moved || !done.hit ? undefined : switchMotor(done.hit.id)
   if (pull) return drop(true)
   if (carry?.kind === 'move' || (done.row && done.moved)) return drop(true)
   if (wiring) {
@@ -827,7 +801,7 @@ canvas.addEventListener('pointercancel', () => {
   if (press?.row) carry!.parts = [carry!.lead]
   press = null
   view.controls.enabled = true
-  ;(play ?? fall)?.letGo()
+  fall?.letGo()
   if (carry?.kind === 'move' || pull || wiring?.moving) drop(false)
 })
 
@@ -855,7 +829,7 @@ function otherKey(e: KeyboardEvent) {
   const action =
     e.ctrlKey || e.metaKey
       ? key === 's' ? saveFile : isSteps && inStepsWithCtrl[key]
-      : key === 'Escape' ? () => setMode('build') : isSteps ? inSteps[key] : ((play ?? fall) && whileMoving[key]) || (isMoving() && key === 'f' && showAll)
+      : key === 'Escape' ? () => setMode('build') : isSteps ? inSteps[key] : (fall && whileMoving[key]) || (mode === 'simulation' && key === 'f' && showAll)
   if (!action) return
   e.preventDefault()
   action()
@@ -867,9 +841,8 @@ window.addEventListener('keydown', (e) => {
   // Sliders and pick lists use the arrow keys themselves.
   if (e.key.startsWith('Arrow') && (e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement && e.target.type === 'range'))) return
   if (e.key === 'Escape' && document.querySelector(':popover-open')) return // the browser closes it
-  const moving = { m: 'motion', g: 'gravity' }[e.key.toLowerCase()]
-  if (moving && !e.ctrlKey && !e.metaKey) {
-    if (!e.repeat) button(moving).click()
+  if (e.key.toLowerCase() === 's' && !e.ctrlKey && !e.metaKey) {
+    if (!e.repeat) button('simulation').click()
     return
   }
   if (mode !== 'build') return otherKey(e)
@@ -959,8 +932,7 @@ const onClick: Record<string, (e: MouseEvent) => void> = {
   build: () => setMode('build'),
   plan: () => setMode('steps'),
   book: () => setMode('manual'),
-  motion: () => setMode(mode === 'motion' ? 'build' : 'motion'),
-  gravity: () => setMode(mode === 'gravity' ? 'build' : 'gravity'),
+  simulation: () => setMode(mode === 'simulation' ? 'build' : 'simulation'),
   print: () => window.print(),
   dark: () => {
     const isDark = button('dark').getAttribute('aria-pressed') !== 'true'

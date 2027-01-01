@@ -36,12 +36,13 @@ footer {
   color: var(--quiet);
   border-top: 1px solid var(--line);
 }
-/* Two lines high, or the 3D view would change size with every message. */
-body:has(#motion[aria-pressed='true']) footer {
-  min-height: 3.9rem;
+/* The hint has a line to itself and room for two, or the 3D view would change size with every message. */
+body:has(#simulation[aria-pressed='true']) #hint {
+  flex-basis: 100%;
+  min-height: 2lh;
 }
 /* Alone on the second line it would go to the left. */
-body:has(#motion[aria-pressed='true']) #saved {
+body:has(#simulation[aria-pressed='true']) #saved {
   margin-left: auto;
 }
 h1 {

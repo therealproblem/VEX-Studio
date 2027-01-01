@@ -30,7 +30,7 @@ async function aim(studio: Studio): Promise<Vec3> {
   return [(x - box.x - box.width / 2) / box.height, (y - box.y - box.height / 2) / box.height, 0]
 }
 
-test('gravity lets the robot fall, and building goes on where it was', async ({ page }, info) => {
+test('the simulation lets the robot fall, and building goes on where it was', async ({ page }, info) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
@@ -55,12 +55,13 @@ test('gravity lets the robot fall, and building goes on where it was', async ({ 
   const view = () => page.screenshot({ clip: { x: 400, y: 150, width: 800, height: 550 } })
   const built = await view()
   const [project, aimed] = [await studio.project(), await aim(studio)]
-  expect(engine).toEqual([])
 
-  const gravity = page.getByRole('button', { name: 'Gravity', exact: true })
-  await gravity.click()
-  await expect(gravity).toHaveAttribute('aria-pressed', 'true')
-  await expect(page.locator('#hint')).toContainText('This is what gravity does')
+  // The engine isn't fetched before the simulation is on.
+  const simulation = page.getByRole('button', { name: 'Simulation', exact: true })
+  expect(engine).toEqual([])
+  await simulation.click()
+  await expect(simulation).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('#hint')).toContainText('This simulates your robot')
   await expect(page.locator('#parts-panel')).toBeHidden()
   // It moves, and then lies still.
   const start = await view()
@@ -82,13 +83,16 @@ test('gravity lets the robot fall, and building goes on where it was', async ({ 
   expect(await studio.project()).toEqual(project)
   await expect.poll(async () => (await view()).equals(built)).toBe(true)
 
-  // Turning it on and off faster than it can start leaves nothing behind.
-  await studio.press('g', 'g', 'g', 'g', 'g')
-  await expect(gravity).toHaveAttribute('aria-pressed', 'true')
+  // Switching it on and off faster than it can start leaves nothing behind. Its key works from the steps too.
+  await studio.press('s', 's', 's', 's', 's')
+  await expect(simulation).toHaveAttribute('aria-pressed', 'true')
   await page.getByRole('button', { name: 'Steps', exact: true }).click()
   await expect(page.locator('#steps button')).toHaveCount(11)
-  await gravity.click()
-  await studio.press('g')
+  await expect(simulation).toHaveAttribute('aria-pressed', 'false')
+  await studio.press('s')
+  await expect(simulation).toHaveAttribute('aria-pressed', 'true')
+  await studio.press('s') // and leaves it again
+  await expect(page.getByRole('button', { name: 'Build', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect.poll(async () => (await view()).equals(built)).toBe(true)
 
   // Turning it on in the middle of a drag drops the part where it was.
@@ -96,110 +100,11 @@ test('gravity lets the robot fall, and building goes on where it was', async ({ 
   await page.mouse.move(solid.x, solid.y)
   await page.mouse.down()
   await page.mouse.move(solid.x + 80, solid.y, { steps: 4 })
-  await studio.press('g')
+  await studio.press('s')
   await page.mouse.move(800, 500, { steps: 4 })
   await page.mouse.up()
-  await expect(gravity).toHaveAttribute('aria-pressed', 'true')
+  await expect(simulation).toHaveAttribute('aria-pressed', 'true')
   expect(await studio.project()).toEqual(project)
-  expect(errors).toEqual([])
-})
-
-test('gravity goes on from how Motion left the robot, in the same view', async ({ page }, info) => {
-  const errors: string[] = []
-  page.on('pageerror', (e) => errors.push(e.message))
-  const studio = new Studio(page)
-  let letGo = () => {}
-  const isSeen = new Promise<void>((resolve) => (letGo = resolve))
-  await page.route(/\/core\/gravity/, async (route) => {
-    await isSeen
-    await route.continue()
-  })
-  await studio.open()
-  await page.locator('#file').setInputFiles('src/demos/clawbot.json')
-  await expect(page.locator('#message')).toContainText('Opened')
-  const { cables, ...project } = await studio.project()
-  // The arm by one of its beams, so that it reaches further out.
-  const [built, view] = [await studio.moving(), await aim(studio)]
-  await studio.press('m')
-  const beam = await studio.between(63, [-6.35, 0, 0], [6.35, 0, 0])
-  await page.mouse.move(beam.x, beam.y)
-  await page.mouse.down()
-  await page.mouse.move(beam.x, beam.y + 100, { steps: 10 })
-  await expect.poll(async () => strayed(built, await studio.moving())).toBeGreaterThan(60)
-  await page.mouse.up()
-  await studio.orbit(120, 30)
-  const [left, turned] = [await settled(studio, built), await aim(studio)]
-  expect(distance(turned, view)).toBeGreaterThan(0.02)
-
-  // It stays like that while the engine loads, and the motor still holds the arm once there is weight on it.
-  await studio.press('g')
-  await expect(page.getByRole('button', { name: 'Gravity', exact: true })).toHaveAttribute('aria-pressed', 'true')
-  expect(await studio.moving()).toEqual(left)
-  letGo()
-  const fallen = await settled(studio, left)
-  await page.screenshot({ path: info.outputPath('arm-out.png') })
-  expect(strayed(left, fallen)).toBeLessThan(1)
-  expect(distance(await aim(studio), turned)).toBeLessThan(0.002)
-  // The cable to the claw hangs loose, but not out of its Cable Anchors. The others are too short to move.
-  for (const c of cables!.filter((c) => !c.rope))
-    if (c.bends) expect(Math.max(...(await studio.anchorGaps(c)))).toBeLessThan(5)
-    else expect(fallen.find((p) => p.id === c.id)!.part, `cable ${c.id}`).toBe(left.find((p) => p.id === c.id)!.part)
-
-  // Building goes on where it was, and gravity then starts from there.
-  await studio.press('Escape')
-  expect(await studio.moving()).toEqual(built)
-  expect(distance(await aim(studio), view)).toBeLessThan(0.002)
-  expect(await studio.project()).toEqual({ ...project, cables })
-  await studio.press('g')
-  expect(strayed(built, await settled(studio, built))).toBeLessThan(1)
-  expect(errors).toEqual([])
-})
-
-test('Motion goes on from how gravity left the robot, in the same view', async ({ page }, info) => {
-  const errors: string[] = []
-  page.on('pageerror', (e) => errors.push(e.message))
-  const studio = new Studio(page)
-  await studio.open()
-  await page.locator('#file').setInputFiles('src/demos/clawbot-gen1.json')
-  await expect(page.locator('#message')).toContainText('Opened')
-  // The motor of the claw is at the end of the arm, and two tires only sit in the claw.
-  const [BRAIN, CLAW_MOTOR, TIRES] = [96, 253, [271, 291]]
-  const [built, view] = [await studio.moving(), await aim(studio)]
-  const soFar = async (id: number, from: PlacedPart[]) => strayedBy(id, from, await studio.moving())
-
-  // The tires fall out.
-  await studio.press('g')
-  const fallen = await settled(studio, built)
-  for (const id of TIRES) expect(strayedBy(id, built, fallen)).toBeGreaterThan(20)
-  await studio.orbit(120, 30)
-  const turned = await aim(studio)
-  expect(distance(turned, view)).toBeGreaterThan(0.02)
-
-  // Without its weight the robot stays as it stands, tires and all.
-  await studio.press('m')
-  await expect(page.getByRole('button', { name: 'Motion', exact: true })).toHaveAttribute('aria-pressed', 'true')
-  await expect(page.locator('#hint')).toContainText('Drag a part')
-  const held = await studio.moving()
-  await page.screenshot({ path: info.outputPath('weight-off.png') })
-  expect(strayed(fallen, held)).toBeLessThan(1)
-  expect(distance(await aim(studio), turned)).toBeLessThan(0.002)
-
-  // The motor of the arm takes it on from there. It still runs with the weight back on, and without it once more.
-  await studio.press('ArrowRight', 'ArrowRight', 'ArrowRight', 'Enter')
-  await expect.poll(() => soFar(CLAW_MOTOR, held)).toBeGreaterThan(20)
-  await studio.press('g')
-  const heavy = await studio.moving()
-  await expect.poll(() => soFar(CLAW_MOTOR, heavy)).toBeGreaterThan(5)
-  await studio.press('m')
-  const light = await studio.moving()
-  await expect.poll(() => soFar(CLAW_MOTOR, light)).toBeGreaterThan(20)
-  for (const id of [BRAIN, ...TIRES]) expect(await soFar(id, fallen)).toBeLessThan(1)
-  expect(distance(await aim(studio), turned)).toBeLessThan(0.002)
-
-  // Building goes on where it was.
-  await studio.press('Escape')
-  expect(await studio.moving()).toEqual(built)
-  expect(distance(await aim(studio), view)).toBeLessThan(0.002)
   expect(errors).toEqual([])
 })
 
@@ -212,7 +117,7 @@ test('the camera goes along with a robot that drives, but not with one that a ha
   await expect(page.locator('#message')).toContainText('Opened')
   const [BASE, BRAIN] = [1, 134]
   const [built, view] = [await studio.moving(), await aim(studio)]
-  await studio.press('g')
+  await studio.press('s')
   const start = await settled(studio, built)
   /** How far a part has gone over the floor. */
   const gone = async (id: number, from: PlacedPart[]) => {
@@ -249,7 +154,7 @@ test('the camera goes along with a robot that drives, but not with one that a ha
   expect(errors).toEqual([])
 })
 
-test('under gravity, motors move the robot by click and by key, one that is held up says so, and a hand lifts the arm', async ({ page }, info) => {
+test('in the simulation, motors move the robot by click and by key, one that is held up says so, and a hand lifts the arm', async ({ page }, info) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   const studio = new Studio(page)
@@ -257,9 +162,9 @@ test('under gravity, motors move the robot by click and by key, one that is held
   await page.locator('#file').setInputFiles('src/demos/clawbot.json')
   const message = page.locator('#message')
   await expect(message).toContainText('Opened')
-  const [BASE, ARM, CLAW, CLAW_MOTOR] = [1, 63, 170, 159]
+  const [BASE, CLAW, CLAW_MOTOR] = [1, 170, 159]
   const [project, built] = [await studio.project(), await studio.moving()]
-  await studio.press('g', 'g', 'g') // on again while the engine still loads for the first time
+  await studio.press('s', 's', 's') // on again while the engine still loads for the first time
   const start = await settled(studio, built)
   const soFar = async (id: number, from = start) => strayedBy(id, from, await studio.moving())
   /** The motor of the claw stands on its face, so its middle is above that. */
@@ -309,13 +214,30 @@ test('under gravity, motors move the robot by click and by key, one that is held
   await studio.press('Escape')
   expect(await studio.moving()).toEqual(built)
   expect(await studio.project()).toEqual(project)
+  expect(errors).toEqual([])
+})
 
-  // A motor that runs in Motion goes on under gravity.
-  await studio.press('m', 'ArrowRight', 'ArrowRight', 'Enter')
-  await expect.poll(() => soFar(ARM, built)).toBeGreaterThan(5)
-  await studio.press('g')
-  const then = await studio.moving()
-  await expect.poll(() => soFar(ARM, then)).toBeGreaterThan(30)
-  expect(await soFar(BASE)).toBeLessThan(5)
+test('while the arm runs, its cable stays in the Cable Anchors, and See through goes on to the motor that is picked', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  const studio = new Studio(page)
+  await studio.open()
+  await page.locator('#file').setInputFiles('src/demos/clawbot.json')
+  await expect(page.locator('#message')).toContainText('Opened')
+  const [project, built] = [await studio.project(), await studio.moving()]
+  const ARM = 63
+  await page.getByRole('button', { name: 'See through' }).click()
+  await studio.press('s')
+  const start = await settled(studio, built)
+  await studio.press('ArrowRight', 'ArrowRight', 'Enter')
+  await expect.poll(async () => strayedBy(ARM, start, await studio.moving())).toBeGreaterThan(20)
+  const faded = await studio.faded()
+  await studio.press('ArrowRight')
+  expect(await studio.faded()).not.toEqual(faded)
+
+  await studio.press('ArrowLeft', 'Enter', 'Enter') // the other way, and then it stops
+  const gaps = await studio.anchorGaps(project.cables!.find((c) => c.bends)!)
+  expect(gaps).toHaveLength(2)
+  expect(Math.max(...gaps)).toBeLessThan(5) // about as much as it is thick
   expect(errors).toEqual([])
 })

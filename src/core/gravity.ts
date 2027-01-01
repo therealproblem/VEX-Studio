@@ -230,7 +230,8 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
     for (const [id, same] of Map.groupBy(members, (p) => p.part)) {
       const pieces = same.flatMap((p) => solids.get(id)!.map((s) => ({ shape: s.shape, at: placed(p, s.position), turned: compose(p.rotation, s.rotation) })))
       const shape = RAPIER.ColliderDesc.compound(pieces.map((s) => s.shape), pieces.map((s) => vector(s.at)), pieces.map((s) => quaternion(s.turned)))
-      world.createCollider(shape.setMass(massOf(library.get(id)!) * same.length).setFriction(hasLink ? 0.2 : 0.5).setCollisionGroups(TOUCHES.solid).setSolverGroups(0), body)
+      const made = world.createCollider(shape.setMass(massOf(library.get(id)!) * same.length).setFriction(hasLink ? 0.2 : 0.5).setCollisionGroups(TOUCHES.solid).setSolverGroups(0), body)
+      ;((globalThis as any).__ids ??= new Map()).set(made.handle, same.map((p) => p.id))
     }
     const isOmni = members.some((p) => p.part === OMNI.part)
     function standOn(parts: PlacedPart[], touches: number, grams = 0) {
@@ -251,6 +252,27 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
     tips.push({ body, at: within(poseOf(body), feet[0] ?? members[0].position) })
     return body
   })
+  // A first step of no length finds what touches, and solids don't push yet. Without it chain is pulled off its teeth before they are felt.
+  // Nothing is joined yet: joints come out of such a step with their bodies moving, at up to 400 mm/s from a pose that Motion left,
+  // and that can throw an arm further than its motor takes it back.
+  world.timestep = 1e-9
+  world.step()
+  world.timestep = STEP
+  world.gravity = vector([0, -GRAVITY, 0])
+
+  // Gears mesh and hollow parts count as filled in, so some bodies overlap from the start. They would burst apart, so they never touch.
+  const overlapping = new Map<string, [number, number]>()
+  world.forEachCollider((one) => {
+    if (!one.parent()!.isDynamic()) return
+    world.contactPairsWith(one, (two) => {
+      if (!two.parent()!.isDynamic() || two.handle < one.handle) return
+      const pair = [one, two].map((c) => held.findIndex((body) => body.handle === c.parent()!.handle)) as [number, number]
+      world.contactPair(one, two, (touch) => {
+        for (let i = 0; i < touch.numContacts(); i++) if (touch.contactDist(i) < -TOUCHING) overlapping.set(pair.toSorted().join(), pair)
+      })
+    })
+  })
+
   /** How each body gets from where it is built to its own coordinates. */
   const own = bodies.map(([first], i) => {
     const { position, rotation } = follow(NOWHERE, first, starts.get(first.id)!)
@@ -442,26 +464,8 @@ export async function startGravity(model: PlacedPart[], cables: Cable[], library
     }
   }
 
-  // A first step of no length finds what touches, and solids don't push yet. Without it chain is pulled off its teeth before they are felt.
-  world.timestep = 1e-9
-  setTeeth()
-  world.step()
-  world.timestep = STEP
-  world.gravity = vector([0, -GRAVITY, 0])
-
-  // Gears mesh and hollow parts count as filled in, so some bodies overlap from the start. They would burst apart, so they never touch.
-  const overlapping = new Map<string, [number, number]>()
-  world.forEachCollider((one) => {
-    if (!one.parent()!.isDynamic()) return
-    world.contactPairsWith(one, (two) => {
-      if (!two.parent()!.isDynamic() || two.handle < one.handle) return
-      const pair = [one, two].map((c) => held.findIndex((body) => body.handle === c.parent()!.handle)) as [number, number]
-      world.contactPair(one, two, (touch) => {
-        for (let i = 0; i < touch.numContacts(); i++) if (touch.contactDist(i) < -TOUCHING) overlapping.set(pair.toSorted().join(), pair)
-      })
-    })
-  })
   for (const pair of overlapping.values()) link(...pair)
+  ;(globalThis as any).__hit = { bodies, overlapping, hinges, drives, held, bodyOf, solids, starts, isFollowing, model, RAPIER, world }
   world.forEachCollider((c) => c.setSolverGroups(0xffff_ffff)) // all others push from now on
 
   held.forEach((body, i) => {

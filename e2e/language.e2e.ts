@@ -40,12 +40,9 @@ test('the whole app switches to Chinese and back without losing work', async ({ 
   await expect(page.locator('#manual-note')).toHaveText('共 2 页。')
   expect(await leftovers(page)).toEqual([])
 
-  await page.getByRole('button', { name: '重力', exact: true }).click()
-  await expect(page.locator('#hint')).toContainText('重力')
-  expect(await leftovers(page)).toEqual([])
-  await page.getByRole('button', { name: '运动', exact: true }).click()
-  await expect(page.locator('#hint')).toContainText('点击电机')
-  await expect(page.locator('#message')).toContainText('还没有可以活动的零件')
+  await page.getByRole('button', { name: '仿真', exact: true }).click()
+  await expect(page.locator('#hint')).toContainText('这是对机器人的仿真')
+  await expect(page.locator('#hint kbd')).toHaveText(['方向键', 'Enter', 'Esc'])
   expect(await leftovers(page)).toEqual([])
   await page.getByRole('button', { name: '搭建说明', exact: true }).click()
 

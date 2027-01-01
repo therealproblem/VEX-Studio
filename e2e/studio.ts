@@ -34,9 +34,9 @@ export class Studio {
   joints = () => this.page.evaluate(() => studio.joints())
   /** The parts that are faded because they are in the way. */
   faded = () => this.page.evaluate(() => studio.faded().sort((a, b) => a - b))
-  /** Where everything is now, also while Motion or Gravity is on. */
+  /** Where everything is now, also while it is simulated. */
   moving = () => this.page.evaluate(() => studio.moving())
-  /** Where a part is in the view now, also while Motion or Gravity moves it. */
+  /** Where a part is in the view now, also while the simulation moves it. */
   spotOf = (id: number) => this.page.evaluate((id) => studio.onScreen(studio.moving().find((p) => p.id === id)!.position), id)
   /** All points of a part's shape, three numbers each. */
   shapeOf = (part: string) => this.page.evaluate((part) => [...studio.library.get(part)!.positions], part)
