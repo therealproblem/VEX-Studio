@@ -200,6 +200,37 @@ test('locked halves are built as separate pieces, then joined', () => {
   })
 })
 
+test('a finished piece may be pushed on a short way under something, but not inside a closed box', () => {
+  // A beam with a pin at each end, and a tail that hangs down beside the beam they go in. Under a roof it can't leave straight up.
+  define('hook', [...boxes.get('beam')!, [[-6, -11, -2.25], [6, -6, 2.25]], [[-6, -11, -20], [6, -8, 2.25]]], [hole([0, 0, 0]), hole([25.4, 0, 0])])
+  const roof: Box = [[-10, -16, 30], [35, 16, 34]]
+  define('roof', [roof], [])
+  define('box', [roof, [[-10, -16, 0], [-8, 16, 34]], [[33, -16, 0], [35, 16, 34]], [[-10, -16, 0], [35, -14, 34]], [[-10, 14, 0], [35, 16, 34]]], [])
+  const under = (cover: string) => [put(1, 'beam'), put(2, 'pin', [0, 0, 3.175]), put(3, 'pin', [25.4, 0, 3.175]), put(4, 'hook', [0, 0, 6.35]), put(5, cover)]
+  const saved = [{ piece: 0, parts: [1] }, { piece: 0, parts: [5] }, { piece: 1, parts: [4] }, { piece: 1, parts: [2, 3] }, { piece: 0, parts: [], joins: 1 }]
+  const plan = checkSteps(saved, under('roof'), library)
+  check(under('roof'), plan)
+  expect(plan.blocked).toEqual(new Map())
+  // It only has to lift its pins out of their holes, which is less far than its tail reaches down. From there it leaves sideways.
+  const off = plan.piecesOff.get(1)!
+  expect(off).toMatchObject({ dir: [0, 0, 1] })
+  expect([off.travel < off.room, off.room < 21]).toEqual([true, true])
+  expect(checkSteps(saved, under('box'), library).blocked).toEqual(new Map([[4, [4, 2, 3]]]))
+})
+
+test('a finished piece may be held in place for the step that fastens it', () => {
+  // An arm of a beam and a pin lies on nothing. Only the rod through it and through the beam below holds it.
+  define('rod', [[[-1.5, -1.5, -9], [1.5, 1.5, 9]]], library.get('pin')!.connectors)
+  const parts = [put(1, 'beam'), put(4, 'beam', [0, 0, 6.35]), put(5, 'pin', [12.7, 0, 9.525]), put(6, 'rod', [0, 0, 3.175]), put(7, 'pin', [25.4, 0, -3.175])]
+  const arm = [{ piece: 0, parts: [1] }, { piece: 1, parts: [4] }, { piece: 1, parts: [5] }, { piece: 0, parts: [], joins: 1 }]
+  const [rod, other] = [{ piece: 0, parts: [6] }, { piece: 0, parts: [7] }]
+  const after = (...then: typeof arm) => checkSteps([...arm, ...then], parts, library)
+  expect(after(rod, other)).toMatchObject({ blocked: new Map(), floating: new Map() })
+  // Not while anything else is done first, on the robot or beside it.
+  expect(after(other, rod).floating).toEqual(new Map([[3, [4, 5]]]))
+  expect(after({ piece: 2, parts: [6] }, { piece: 0, parts: [], joins: 2 }, other).floating).toEqual(new Map([[3, [4, 5]]]))
+})
+
 test('parts in the same place are reported as stuck, and the rest still gets steps', () => {
   const parts = [put(1, 'beam'), put(2, 'pin', [0, 0, 3.175]), put(3, 'pin', [25.4, 0, 3.175]), put(4, 'beam', [0, 0, 6.35]), put(5, 'beam', [5, 10, 7]), put(6, 'pin', [12.7, 0, -3.175])]
   const plan = planSteps(parts, library)

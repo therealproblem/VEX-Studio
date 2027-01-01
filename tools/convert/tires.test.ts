@@ -37,5 +37,5 @@ test.skipIf(!existsSync(`${folder}/index.json`))('Steps puts a tire on the finge
   const sizes = box[1].map((high, k) => high - box[0][k])
   const rotation = turnBetween(sizes.map((size) => +(size === Math.min(...sizes))) as Vec3, off.dir)
   const wall: PlacedPart = { id: WALL, part: find(PLATE).part, rotation, position: add(add(find(TIRE).position, off.dir, 20), rotate(rotation, times(add(...box), 0.5)), -1) }
-  expect(findBlocking([...parts, wall], library).wayOut(TIRE, new Set([...parts.map((p) => p.id), WALL]))).toBeNull()
+  expect(findBlocking([...parts, wall], library).wayOut(new Set([TIRE]), new Set([...parts.map((p) => p.id), WALL]))).toBeNull()
 })

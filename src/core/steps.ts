@@ -137,7 +137,7 @@ export function planSteps(parts: PlacedPart[], library: Map<string, Part>, known
         // Once one part is found, only look for others that match it.
         if (first !== undefined && (lookOf(id) !== lookOf(first) || depth.get(id) !== depth.get(first))) continue
         if (!left.has(id) || holding.has(id)) continue
-        const off = blocking.wayOut(id, left)
+        const off = blocking.wayOut(new Set([id]), left)
         if (!off) continue
         first ??= id
         ready.set(id, off)
@@ -228,18 +228,25 @@ export function checkSteps(changed: Step[], parts: PlacedPart[], library: Map<st
   /** Which joined-up section of the finished model each part belongs to. */
   const section = new Map(groups(new Set(byId.keys()), links).flatMap((g, i) => [...g].map((id) => [id, i] as const)))
   const built = new Map<number, Set<number>>()
+  const arrivingIn = (step: Step) => (step.joins === undefined ? step.parts : [...built.get(step.joins)!])
   steps.forEach((step, i) => {
     const before = built.get(step.piece) ?? new Set()
-    const arriving = step.joins === undefined ? step.parts : [...built.get(step.joins)!]
+    const arriving = arrivingIn(step)
     const after = new Set([...before, ...arriving])
     built.set(step.piece, after)
 
-    // Sections that hold together. One that arrives on its own floats, if the rest of its section is already there.
+    // Sections that hold together. One that arrives on its own floats, if the rest of its section is already there. A finished
+    // piece may be held in place for the next step, whose parts then fasten it: an arm between its towers, for the shaft through all.
+    // A single part can go in the step of what fastens it instead.
+    const together = groups(after, links)
+    const isHeld = step.joins !== undefined && steps[i + 1]?.piece === step.piece
+    const fastened = isHeld ? groups(new Set([...after, ...arrivingIn(steps[i + 1])]), links) : together
     const present = new Set([...before].map((id) => section.get(id)))
     const floating: number[] = []
-    for (const group of groups(after, links)) {
-      if ([...group].some((id) => before.has(id))) continue
-      const own = section.get([...group][0])
+    for (const group of together) {
+      const [first] = group
+      if ([...fastened.find((whole) => whole.has(first))!].some((id) => before.has(id))) continue
+      const own = section.get(first)
       if (present.has(own)) floating.push(...group)
       present.add(own)
     }
@@ -258,7 +265,7 @@ export function checkSteps(changed: Step[], parts: PlacedPart[], library: Map<st
       tried = waiting.length
       waiting = waiting.filter((id) => {
         if (left.size === 1) return false
-        const off = blocking.wayOut(id, left)
+        const off = blocking.wayOut(new Set([id]), left)
         if (!off) return true
         plan.partsOff.set(id, off)
         left.delete(id)
@@ -270,12 +277,13 @@ export function checkSteps(changed: Step[], parts: PlacedPart[], library: Map<st
   return plan
 }
 
-/** A direction in which nothing outside the group is in its way. */
+/** How a finished piece comes off the rest: straight on, in the first direction in which nothing outside it is in its way. */
 function wayOutTogether(group: Set<number>, left: Set<number>, blocking: Blocking): Move | null {
   const outside = [...left].filter((id) => !group.has(id))
   if (!outside.length) return null
   for (const start of group)
     for (const dir of blocking.directions(start))
       if (![...group].some((id) => outside.some((other) => blocking.blockers(id, dir).has(other)))) return { dir, travel: blocking.travelOf(group, dir, left), room: Infinity }
-  return null
+  // Failing that, a short way off what it is on, and on from there another way.
+  return blocking.wayOut(group, left)
 }

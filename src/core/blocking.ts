@@ -105,13 +105,13 @@ export interface Blocking {
   blockers(id: number, dir: Vec3): Set<number>
   /** The ways a part's joints let it slide. A part with no joints may go any of 6 ways. */
   directions(id: number): Vec3[]
-  /** How far a group must slide to be clear of the parts in `left` that it is joined to. */
+  /** How far a group must slide until all of it is clear of the parts in `left` that it is joined to. */
   travelOf(group: Set<number>, dir: Vec3, left: Set<number>): number
   /**
-   * How to take `id` off while the parts in `left` are in place, or null if it can't come off alone. If it can't go
-   * straight on, it must at least be able to leave another way once it is clear.
+   * How to take a part off, or several at once, while the others in `left` are in place, or null if that can't be done. If it can't
+   * go straight on, it must at least be able to leave another way once it is clear.
    */
-  wayOut(id: number, left: Set<number>): Move | null
+  wayOut(group: Set<number>, left: Set<number>): Move | null
 }
 
 const SIDES: Vec3[] = [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]]
@@ -252,32 +252,42 @@ export function findBlocking(built: PlacedPart[], library: Map<string, Part>): B
 
   const directions = (id: number) => slides.get(id) ?? SIDES
 
+  /** A part that leaves, and one that stays. */
+  type Pair = [number, number]
   /** What was in the way the last time each question was asked. It usually still is, which saves looking at every part again. */
-  const lastHit = new Map<string, number>()
-  function isAnyHit(question: string, among: Iterable<number>, left: Set<number>, isHit: (b: number) => boolean): boolean {
+  const lastHit = new Map<string, Pair>()
+  function isAnyHit(question: string, among: Iterable<Pair>, left: Set<number>, isHit: (pair: Pair) => boolean): boolean {
     const last = lastHit.get(question)
-    if (last !== undefined && left.has(last) && isHit(last)) return true
-    for (const b of among) {
-      if (!isHit(b)) continue
-      lastHit.set(question, b)
+    if (last !== undefined && left.has(last[1]) && isHit(last)) return true
+    for (const pair of among) {
+      if (!isHit(pair)) continue
+      lastHit.set(question, pair)
       return true
     }
     return false
   }
 
+  /** Each part of a group with each part in `left` that it is joined to. */
+  const holdsOf = (group: Set<number>, left: Set<number>) => [...group].flatMap((id) => [...neighbours.get(id)!].filter((n) => left.has(n) && !group.has(n)).map((n): Pair => [id, n]))
+  const span = (id: number, dir: Vec3) => spanAlong(byId.get(id)!, shapeOf(id), dir)
+
   function travelOf(group: Set<number>, dir: Vec3, left: Set<number>) {
-    const span = (id: number) => spanAlong(byId.get(id)!, shapeOf(id), dir)
-    const joined = [...group].flatMap((id) => [...neighbours.get(id)!]).filter((n) => left.has(n) && !group.has(n))
-    const back = Math.min(...[...group].map((id) => span(id)[0]))
-    return CLEARANCE + Math.max(0, ...joined.map((n) => span(n)[1] - back))
+    const back = Math.min(...[...group].map((id) => span(id, dir)[0]))
+    return CLEARANCE + Math.max(0, ...holdsOf(group, left).map(([, n]) => span(n, dir)[1] - back))
   }
 
-  function wayOut(id: number, left: Set<number>): Move | null {
+  function wayOut(group: Set<number>, left: Set<number>): Move | null {
     const ways: Move[] = []
-    const tire = stretched.get(id)
-    for (const dir of directions(id)) {
-      const travel = travelOf(new Set([id]), dir, left)
-      const inTheWay = [...blockers(id, dir)].filter((b) => left.has(b))
+    const ids = [...group]
+    const tire = ids.length === 1 ? stretched.get(ids[0]) : undefined
+    /** Each part that leaves with each that stays. */
+    function* pairs(): Generator<Pair> {
+      for (const id of ids) for (const b of left) if (!group.has(b)) yield [id, b]
+    }
+    for (const dir of new Map(ids.flatMap((id) => directions(id).map((way) => [keyOf(way), way]))).values()) {
+      // Each part only has to get off what it is joined to itself. Others in the group may reach further back.
+      const travel = CLEARANCE + Math.max(0, ...holdsOf(group, left).map(([id, n]) => span(n, dir)[1] - span(id, dir)[0]))
+      const inTheWay = ids.flatMap((id) => [...blockers(id, dir)].filter((b) => left.has(b) && !group.has(b)).map((b): Pair => [id, b]))
       if (!inTheWay.length) {
         ways.push({ dir, travel, room: Infinity })
         continue
@@ -286,20 +296,20 @@ export function findBlocking(built: PlacedPart[], library: Map<string, Part>): B
       // shortcut: each part in its way counts whole from the tire on, also where it is out of reach. Upgrade by leaving out what
       // lies beyond the end of its travel.
       const isStopped = tire
-        ? !tire.fits(inTheWay.filter((b) => hits(id, b, dir, travel)).map((b) => byId.get(b)!), dot(dir, tire.axis))
-        : isAnyHit(`${id} ${dir}`, inTheWay, left, (b) => hits(id, b, dir, travel))
+        ? !tire.fits(inTheWay.filter(([id, b]) => hits(id, b, dir, travel)).map(([, b]) => byId.get(b)!), dot(dir, tire.axis))
+        : isAnyHit(`${ids} ${dir}`, inTheWay, left, ([id, b]) => hits(id, b, dir, travel))
       if (isStopped) continue
       const moved = times(dir, travel)
       const isWayOn = SIDES.some((side) => {
         if (dot(side, dir) <= -0.999) return false
         const look = lookAlong(side)
-        return !isAnyHit(`${id} ${dir} ${side}`, left, left, (b) => b !== id && hits(id, b, side, Infinity, moved, look))
+        return !isAnyHit(`${ids} ${dir} ${side}`, pairs(), left, ([id, b]) => hits(id, b, side, Infinity, moved, look))
       })
       if (!isWayOn) continue
       let [room, tooFar] = [travel, FURTHEST]
       while (tooFar - room > 1) {
         const middle = (room + tooFar) / 2
-        if (inTheWay.some((b) => hits(id, b, dir, middle))) tooFar = middle
+        if (inTheWay.some(([id, b]) => hits(id, b, dir, middle))) tooFar = middle
         else room = middle
       }
       ways.push({ dir, travel, room })
