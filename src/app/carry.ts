@@ -2,7 +2,7 @@ import type { Connector } from '../core/connectors.ts'
 import type { Part } from '../core/part.ts'
 import type { PlacedPart, Pose } from '../core/project.ts'
 import { HALF_PITCH } from '../core/shape.ts'
-import { canJoin, findJoints, follow, inLine, inWorld, join, joinedTo, rowEnds, turnToMeet, type Joint } from '../core/snap.ts'
+import { canJoin, findJoints, follow, inLine, inWorld, join, joinedTo, rowEnds, swing, turnToMeet, type Joint } from '../core/snap.ts'
 import { add, compose, distance, dot, inverse, mean, rotate, tidy, times, turn, type Quat, type Vec3 } from '../core/vec.ts'
 import type { View } from './view.ts'
 
@@ -27,6 +27,9 @@ export interface Carry {
   /** How the lead part is turned while it isn't snapped to anything. */
   rotation: Quat
   spin: number
+  /** Extra turn around the joint that brings more of the lead's snap points onto free ones, and the snapped pose it was worked out for. */
+  swing: number
+  swungFor: string
   /** The same for chain in a sprocket's gap. It isn't kept for the next link, which usually bends around again. */
   gapSpin: number
   flip: boolean
@@ -73,6 +76,8 @@ export function startCarry(
     grabbed,
     rotation: lead.rotation,
     spin: 0,
+    swing: 0,
+    swungFor: '',
     gapSpin: 0,
     flip: false,
     grip: 0,
@@ -152,7 +157,17 @@ export function aimCarry(carry: Carry, view: View, library: Map<string, Part>, x
     if (piece.length && !isStraight(grip)) {
       carry.pose = { ...held, position: tidy(add(target.at, rotate(held.rotation, grip.at), -1)) }
       carry.turned = turnToMeet(piece, target, inWorld(grip, carry.pose), options)
-    } else carry.pose = join(grip, held, target, options)
+    } else {
+      // Arriving at a joint, the part swings around it once, to where its other snap points join too. From there the keys turn it.
+      const arrival = JSON.stringify(join(grip, held, target, { ...options, spin: 0 }))
+      if (arrival !== carry.swungFor) {
+        const pose = join(grip, held, target, options)
+        // Chain bends the way it is told, and a mirrored piece stays as it is.
+        carry.swing = (target.lean ?? grip.lean) !== undefined || asIs ? 0 : swing(inWorld(grip, pose), carry.own.map((c) => inWorld(c, pose)), carry.targets)
+        carry.swungFor = arrival
+      }
+      carry.pose = join(grip, held, target, { ...options, spin: options.spin + carry.swing })
+    }
     carry.snappedAt = target.at
     return
   }

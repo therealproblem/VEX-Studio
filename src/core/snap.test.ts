@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import type { Connector } from './connectors.ts'
 import type { Part } from './part.ts'
 import type { PlacedPart, Pose } from './project.ts'
-import { canJoin, findJoints, follow, inLine, inWorld, join, joinedTo, pullOff, rowEnds, turnToMeet, type Joint } from './snap.ts'
+import { canJoin, findJoints, follow, inLine, inWorld, join, joinedTo, pullOff, rowEnds, swing, turnToMeet, type Joint } from './snap.ts'
 import { compose, dot, NO_TURN, turn, type Vec3 } from './vec.ts'
 
 const hole = (at: Vec3, extra: Partial<Connector> = {}): Connector => ({ kind: 'hole', at, dir: [0, 0, 1], side: [1, 0, 0], through: true, ...extra })
@@ -189,4 +189,26 @@ test('pulling a middle part splits the piece on the side pulled away from', () =
   const ends = [chain[2], chain[3], chain[4], at(6, 'pin', 12.7, 3.175)]
   for (const x of [1, -1]) expect(pull(3, [x, 0, 0], ends)).toEqual([3, 6])
   expect(pull(3, [1, 0, 0], [chain[2], ends[3]])).toEqual([3])
+})
+
+test('a part held by one joint swings to where its other holes meet pins too', () => {
+  const P = 12.7
+  const stud = (x: number, y: number): Connector => ({ ...pin(1), at: [x, y, 0] })
+  const beam = [0, 1, 2].map((i) => hole([i * P, 0, 0]))
+  const aside = stud(P * Math.cos(0.5), P * Math.sin(0.5))
+  expect(swing(beam[0], beam, [stud(0, 0)])).toBe(0) // nothing else in reach
+  expect(swing(beam[0], beam, [stud(0, 0), stud(0, P)])).toBeCloseTo(Math.PI / 2)
+  expect(swing(beam[0], beam, [stud(0, 0), stud(P, 0), stud(0, P)])).toBe(0) // joins as many where it is
+  expect(swing(beam[0], beam, [stud(0, 0), stud(0, P), aside])).toBeCloseTo(0.5) // the least turning
+  expect(swing(beam[0], beam, [stud(0, 0), stud(0, P), stud(0, 2 * P), aside])).toBeCloseTo(Math.PI / 2) // but the most joints first
+
+  // Across a 3-4-5 triangle, whichever way up the beam is, and added to the spin that `join` takes.
+  const brace = [hole([0, 0, 0]), hole([5 * P, 0, 0])]
+  const studs = [stud(0, 0), stud(3 * P, 4 * P)]
+  for (const flip of [false, true]) {
+    const pose = join(brace[0], HOME, studs[0], { ...plain, flip })
+    const by = swing(inWorld(brace[0], pose), brace.map((c) => inWorld(c, pose)), studs)
+    expect(Math.abs(by)).toBeCloseTo(Math.atan2(4, 3))
+    expectJoined(inWorld(brace[1], join(brace[0], HOME, studs[0], { ...plain, flip, spin: by })), studs[1])
+  }
 })

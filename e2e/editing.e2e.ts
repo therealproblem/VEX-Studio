@@ -531,3 +531,23 @@ test('the floor reaches the horizon', async ({ page }, info) => {
   expect((await patch(0.2)).equals(sky)).toBe(true)
   expect((await patch(0.42)).equals(sky)).toBe(false) // far beyond where the parts are
 })
+
+test('a beam put on one pin swings around it onto the next pin, and R turns it away again', async () => {
+  const beam = await placeAt('1x4 Beam', 0.5, 0.45)
+  await studio.orbit(0, 160)
+  const pins = [await studio.attach('1x1 Connector Pin', beam, [-19.05, 0, 0]), await studio.attach('1x1 Connector Pin', beam, [19.05, 0, 0])]
+  const box = (await studio.page.locator('#view').boundingBox())!
+  const put = async (...keys: string[]) => {
+    await studio.take('1x4 Beam')
+    await studio.page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.8)
+    await studio.press('r', 'r') // held the other way round, so its far end only gets to the next pin by swinging
+    await studio.hover(pins[0], await studio.freeEnd(pins[0]))
+    await studio.press(...keys)
+    await studio.click()
+    await studio.press('Escape')
+    return studio.jointsOf(await studio.lastId())
+  }
+  expect(await put('r')).toEqual([`hole > ${pins[0]}`])
+  await studio.press('ControlOrMeta+z')
+  expect(await put()).toEqual([`hole > ${pins[0]}`, `hole > ${pins[1]}`])
+})

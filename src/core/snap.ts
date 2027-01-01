@@ -2,7 +2,7 @@ import type { Connector } from './connectors.ts'
 import type { Part } from './part.ts'
 import type { PlacedPart, Pose } from './project.ts'
 import { HALF_PITCH } from './shape.ts'
-import { add, compose, cross, distance, dot, inverse, mean, NO_TURN, rotate, tidy, times, turn, turnBetween, type Vec3 } from './vec.ts'
+import { add, angleBetween, compose, cross, distance, dot, flatten, inverse, length, mean, NO_TURN, rotate, tidy, times, turn, turnBetween, type Vec3 } from './vec.ts'
 
 /** What each connector fits into. */
 const FITS: Partial<Record<Connector['kind'], Connector['kind'][]>> = {
@@ -128,6 +128,35 @@ export function findJoints(parts: PlacedPart[], library: Map<string, Part>): Joi
           }
   }
   return joints
+}
+
+/**
+ * How far a part held by `joint` turns around it so that the most of its other snap points meet free ones too, with
+ * the least turning. 0 if that joins nothing more. `own` is the part's snap points as it is held, and all are in world space.
+ */
+export function swing(joint: Connector, own: Connector[], targets: Connector[]): number {
+  const from = (c: Connector) => add(c.at, joint.at, -1)
+  const flat = (c: Connector) => flatten(from(c), joint.dir)
+  const reach = Math.max(...own.map((c) => length(from(c)))) + JOINED
+  const near = targets.filter((t) => length(from(t)) < reach)
+  const joined = (by: number) => {
+    const spin = turn(joint.dir, by)
+    return own.filter((c) => {
+      const [at, dir] = [add(joint.at, rotate(spin, from(c))), rotate(spin, c.dir)]
+      return near.some((t) => canJoin(c, t) && distance(at, t.at) < JOINED && Math.abs(dot(dir, t.dir)) > 0.999)
+    }).length
+  }
+  const angles = own.flatMap((c) =>
+    length(flat(c)) < 1 // on the joint itself, where turning moves nothing
+      ? []
+      : near.filter((t) => canJoin(c, t) && Math.abs(length(from(c)) - length(from(t))) < JOINED).map((t) => angleBetween(flat(c), flat(t), joint.dir)),
+  )
+  let best = { by: 0, count: joined(0) }
+  for (const by of new Map(angles.map((a) => [Math.round(a * 1e4), a])).values()) {
+    const count = joined(by)
+    if (count > best.count || (count === best.count && Math.abs(by) < Math.abs(best.by) - 1e-4)) best = { by, count }
+  }
+  return best.by
 }
 
 /** The parts in `start` and every part joined to them, directly or through others. */

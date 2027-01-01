@@ -396,7 +396,7 @@ function drop(keep: boolean) {
   // Keep handing out the same part, turned the same way.
   const next = { ...done.lead, id: nextId(history.present) }
   pickUp('new', [next], next)
-  Object.assign(carry!, { rotation: done.rotation, spin: done.spin, flip: done.flip, grip: done.grip })
+  Object.assign(carry!, { rotation: done.rotation, spin: done.spin, flip: done.flip, grip: done.grip, swungFor: '' })
   aim()
 }
 
