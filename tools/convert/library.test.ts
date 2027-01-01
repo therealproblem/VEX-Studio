@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { Color } from 'three'
 import { expect, test } from 'vitest'
+import { massOf } from '../../src/core/bodies.ts'
 import type { Connector } from '../../src/core/connectors.ts'
 import type { Part, PartListing } from '../../src/core/part.ts'
 import { canJoin, findJoints, join, joinedTo } from '../../src/core/snap.ts'
@@ -96,6 +97,19 @@ test.skipIf(!existsSync(folder))('sensors and the brain have the colours of the 
   expect(shades('228-3010')).toEqual(['#54585a', '#898d8d', '#ffffff'])
   for (const id of ['228-3011', '228-3012']) expect(shades(id)).toEqual(['#25282a', '#54585a', '#898d8d', '#c7c9c7'])
   expect(shades('228-3014')).toEqual(['#54585a', '#898d8d', '#c7c9c7'])
+})
+
+test.skipIf(!existsSync(folder))('parts weigh together what VEX says their packs do', () => {
+  const packs: [name: string, pounds: number, parts: Record<string, number>][] = [
+    ['1x Beam Base Pack', 0.27, { '002': 2, '003': 6, '005': 6, '007': 8, '009': 6, '011': 4 }],
+    ['Wheel Base Pack', 0.3, { 1208: 4, 209: 4 }],
+    ['Wheel Add-On Kit', 0.93, { 1208: 6, 1211: 4, 164: 4, 207: 4, 210: 4, 209: 4, 212: 4 }],
+    ['Rubber Tread & Balloon Tire Pack', 0.87, { 1925: 4, 1950: 6, 1953: 6, 1951: 2, 1954: 2, 1958: 2, '1960-1950': 2, '1961-1950': 2 }],
+  ]
+  for (const [name, pounds, parts] of packs) {
+    const grams = Object.entries(parts).reduce((sum, [id, count]) => sum + count * massOf(load(`228-2500-${id}`)), 0)
+    expect(Math.abs(grams / (pounds * 453.6) - 1), name).toBeLessThan(0.02)
+  }
 })
 
 test.skipIf(!existsSync(folder))('every converted part has usable snap points or is known to have none', () => {

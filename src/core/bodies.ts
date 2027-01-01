@@ -317,11 +317,25 @@ function closeChains(parts: PlacedPart[], library: Map<string, Part>, used: Set<
   })
 }
 
-/** Grams per cubic millimetre: ABS plastic. It makes a Smart Motor 59 g, where VEX says 75 g. */
+/** Grams per cubic millimetre: ABS plastic. VEX's packs of beams weigh within 1 % of what this gives. */
 const DENSITY = 0.00105
+/**
+ * Grams of what isn't plain plastic, by what VEX says on its shop and help pages. Tires only come in packs there, so what a pack
+ * weighs more than its plastic is shared out among its tires by size.
+ */
+const WEIGHTS: Record<string, number> = {
+  '228-2540': 322, // Robot Brain, with the battery and the radio that are drawn in it
+  [MOTOR]: 75,
+  '228-2536': 52, // Omni Wheel
+  '228-2500-1402': 75, // Flywheel
+  '228-2500-207': 3, '228-2500-210': 7, '228-2500-209': 25, '228-2500-212': 39, // Tires
+  '228-2500-1951': 9, '228-2500-1952': 13, '228-2500-1957': 14, '228-2500-1958': 23, '228-2500-1956': 30, '228-2500-1954': 56, '228-2500-1955': 58, // Balloon Tires
+  '228-2500-1960-1950': 21, '228-2500-1960-1953': 21, '228-2500-1961-1950': 30, '228-2500-1961-1953': 30, // Tread Belts
+}
 
-/** Grams, going by the closed surface of the part. */
-export function massOf({ positions, indices }: Part): number {
+/** Grams, going by the closed surface of the part where VEX doesn't say. */
+export function massOf({ id, positions, indices }: Part): number {
+  if (WEIGHTS[id]) return WEIGHTS[id]
   const corner = (i: number): Vec3 => [positions[indices[i] * 3], positions[indices[i] * 3 + 1], positions[indices[i] * 3 + 2]]
   let volume = 0
   for (let i = 0; i < indices.length; i += 3) volume += dot(corner(i), cross(corner(i + 1), corner(i + 2))) / 6
